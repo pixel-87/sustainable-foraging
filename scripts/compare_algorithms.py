@@ -524,17 +524,18 @@ def plot_food_trajectories(
     )
     series.append(("BASELINE/GREEDY", greedy_traj, "--"))
 
-    # Add one representative checkpoint per algorithm label matching the preset
-    seen_labels: set[str] = set()
+    # Pool rollouts across all trained checkpoints per algorithm label (trained_seeds x eval_seeds)
+    pooled_by_label: dict[str, list[np.ndarray]] = defaultdict(list)
     for run in checkpoint_runs or []:
-        if run["preset"] != preset or run["label"] in seen_labels:
+        if run["preset"] != preset:
             continue
         policy = _load_checkpoint_policy(run["run_dir"], run["config"])
         if policy is None:
             continue
-        seen_labels.add(run["label"])
-        traj = rollout_food_trajectory(env_config, policy, seeds)
-        series.append((run["label"], traj, "-"))
+        pooled_by_label[run["label"]].append(rollout_food_trajectory(env_config, policy, seeds))
+
+    for label, traj_list in sorted(pooled_by_label.items()):
+        series.append((label, np.concatenate(traj_list, axis=0), "-"))
 
     plt.style.use("seaborn-v0_8-whitegrid")
     palette = plt.get_cmap("tab10").colors

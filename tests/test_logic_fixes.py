@@ -389,3 +389,50 @@ def test_compare_algorithms_iqm_summary_and_figures(tmp_path):
         n_bootstrap=200,
     )
     assert traj_out.exists() and traj_out.stat().st_size > 0
+
+
+def test_plot_food_trajectories_pools_all_checkpoints_per_label(tmp_path, monkeypatch):
+    import numpy as np
+
+    compare = pytest.importorskip("scripts.compare_algorithms")
+
+    seen_calls = []
+
+    def fake_loader(run_dir, _config):
+        seen_calls.append(run_dir.name)
+        return lambda env, _obs: [0] * len(env.players)
+
+    monkeypatch.setattr(compare, "_load_checkpoint_policy", fake_loader)
+
+    pooled_shapes = {}
+    orig_bootstrap = compare.bootstrap_iqm_ci
+
+    def spy_bootstrap(values, **kwargs):
+        pooled_shapes[values.shape[0]] = values.shape
+        return orig_bootstrap(values, **kwargs)
+
+    monkeypatch.setattr(compare, "bootstrap_iqm_ci", spy_bootstrap)
+
+    fake_runs = [
+        {
+            "preset": "fair",
+            "label": "CLEANRL/QMIX",
+            "run_dir": tmp_path / f"qmix_s{s}",
+            "config": {},
+        }
+        for s in (11, 22, 33)
+    ]
+    out = compare.plot_food_trajectories(
+        "fair",
+        tmp_path / "pooled.png",
+        checkpoint_runs=fake_runs,
+        eval_seeds=(101, 202),
+        n_bootstrap=100,
+    )
+    assert out.exists()
+    # All 3 checkpoints for the same label must be rolled out (not just the first)
+    assert seen_calls == ["qmix_s11", "qmix_s22", "qmix_s33"]
+    # 3 trained checkpoints * 2 eval seeds = 6 pooled trajectories passed to bootstrap_iqm_ci
+    assert 6 in pooled_shapes
+    assert isinstance(pooled_shapes[6], tuple) and pooled_shapes[6][0] == 6
+    assert np.allclose(pooled_shapes[6][1], 501)
