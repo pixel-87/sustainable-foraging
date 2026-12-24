@@ -49,6 +49,7 @@ def env_creator(config: dict[str, Any]) -> PettingZooEnv:
         num_envs=1,
         config_overrides=config.get("config_overrides"),
         vectorize_for_cleanrl_sb3=False,
+        svo_angle=config.get("svo_angle"),
     )
     env = ss.flatten_v0(env)
     return PettingZooEnv(env)
@@ -61,7 +62,8 @@ def run_rllib(args: argparse.Namespace) -> None:
     tracker = MetricsTracker(log_dir / "metrics.csv")
 
     overrides = env_overrides_from_args(args)
-    env_cfg = {"preset": args.preset, "config_overrides": overrides}
+    svo_angle = getattr(args, "svo_angle", None)
+    env_cfg = {"preset": args.preset, "config_overrides": overrides, "svo_angle": svo_angle}
 
     try:
         ray.init(address="auto", ignore_reinit_error=True)
@@ -93,6 +95,7 @@ def run_rllib(args: argparse.Namespace) -> None:
         batch_size=args.batch_size,
         gamma=args.gamma,
         seed=args.seed,
+        svo_angle=svo_angle,
     )
 
     def policy_mapping_fn(agent_id, *_args, **_kwargs):

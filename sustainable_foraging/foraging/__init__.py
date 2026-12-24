@@ -9,3 +9,4 @@ from sustainable_foraging.foraging.sustainable_benchmark import (  # noqa
     get_training_defaults,
     list_presets,
 )
+from sustainable_foraging.foraging.wrappers import SocialValueOrientationWrapper  # noqa

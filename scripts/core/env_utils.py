@@ -12,7 +12,7 @@ import supersuit as ss
 from pettingzoo.utils.conversions import aec_to_parallel
 from supersuit.vector.constructors import MakeCPUAsyncConstructor
 from supersuit.vector.vector_constructors import vec_env_args
-from sustainable_foraging.foraging import AECForagingEnv
+from sustainable_foraging.foraging import AECForagingEnv, SocialValueOrientationWrapper
 from sustainable_foraging.foraging.sustainable_benchmark import get_preset
 
 from .log_utils import ForagingMetricsWrapper
@@ -64,6 +64,7 @@ def make_env(
     vectorize_for_cleanrl_sb3: bool = False,
     base_class: str = "gymnasium",
     num_cpus: int = 0,
+    svo_angle: float | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Unified environment factory for all training scripts.
 
@@ -77,10 +78,14 @@ def make_env(
     # 1. Base AEC environment
     env = AECForagingEnv(**env_config)
 
-    # 2. Metric accumulator wrapper (AEC level)
+    # 2. Metric accumulator wrapper (AEC level — tracks raw unshaped ecological rewards)
     env = ForagingMetricsWrapper(env)
 
-    # 3. Convert to parallel environment (required for almost all algorithms)
+    # 3. Optional SVO reward-shaping wrapper (shapes rewards observed by RL agents)
+    if svo_angle is not None:
+        env = SocialValueOrientationWrapper(env, svo_angle_deg=svo_angle)
+
+    # 4. Convert to parallel environment (required for almost all algorithms)
     env = aec_to_parallel(env)
 
     if vectorize_for_cleanrl_sb3:

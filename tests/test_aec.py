@@ -1,6 +1,10 @@
+import math
+
 import numpy as np
 import pytest
 from pettingzoo.test import api_test
+from pettingzoo.utils.conversions import aec_to_parallel
+from sustainable_foraging.foraging import SocialValueOrientationWrapper
 from sustainable_foraging.foraging.aecEnvironment import Action, ForagingEnv
 
 
@@ -681,6 +685,48 @@ def test_single_agent_observe_and_grid_observation():
     assert obs_p0[2, 2, 2] == 0
     assert obs_p0[2, 2, 3] == 0
     assert obs_p0[2, 3, 2] == 1
+
+
+def test_svo_wrapper_api_and_reward_angles():
+    """SocialValueOrientationWrapper conforms to PettingZoo AEC API and shapes rewards by angle."""
+    api_env = SocialValueOrientationWrapper(
+        ForagingEnv(players=2, field_size=(8, 8), max_num_food=2, max_episode_steps=20),
+        svo_angle_deg=45.0,
+    )
+    api_test(api_env, num_cycles=50, verbose_progress=False)
+
+    # Raw reward when player_0 alone loads from energy 50 -> 49 -> 50 with food_energy_value=10
+    raw_r0 = 10.0 * (math.log(50.0) - math.log(49.0))
+
+    for angle_deg in (0.0, 45.0, 90.0, -45.0):
+        base = ForagingEnv(
+            players=2,
+            max_energy=50,
+            food_energy_value=10,
+            energy_depletion_rate=1,
+            field_size=(8, 8),
+            max_num_food=1,
+            max_episode_steps=20,
+        )
+        env = aec_to_parallel(SocialValueOrientationWrapper(base, svo_angle_deg=angle_deg))
+        env.reset(seed=0)
+        base.field[:] = 0
+        base.field[4, 4] = 1
+        base._food_level = 1.0
+        base.players[0].position = (4, 3)
+        base.players[1].position = (0, 0)
+        base._gen_valid_moves()
+
+        _, rewards, _, _, _ = env.step(
+            {"player_0": Action.LOAD.value, "player_1": Action.NONE.value}
+        )
+        theta = math.radians(angle_deg)
+        assert rewards["player_0"] == pytest.approx(raw_r0 * math.cos(theta), rel=1e-5)
+        assert rewards["player_1"] == pytest.approx(raw_r0 * math.sin(theta), rel=1e-5)
+        env.close()
+
+    with pytest.raises(ValueError, match="finite"):
+        SocialValueOrientationWrapper(ForagingEnv(players=2), svo_angle_deg=float("nan"))
 
 
 if __name__ == "__main__":

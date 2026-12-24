@@ -53,6 +53,7 @@ def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
     csv_path = log_dir / "metrics.csv"
 
     overrides = env_overrides_from_args(args)
+    svo_angle = getattr(args, "svo_angle", None)
     env, env_config = make_env(
         preset=args.preset,
         num_envs=args.num_envs,
@@ -60,6 +61,7 @@ def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
         vectorize_for_cleanrl_sb3=True,
         base_class="stable_baselines3",
         num_cpus=args.num_cpus,
+        svo_angle=svo_angle,
     )
 
     save_experiment_config(
@@ -75,6 +77,7 @@ def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
         batch_size=args.batch_size,
         gamma=args.gamma,
         seed=args.seed,
+        svo_angle=svo_angle,
         policy="MlpPolicy",
     )
 

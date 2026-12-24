@@ -118,3 +118,49 @@ def test_cleanrl_ctde_mappo_and_mixers():
         mixer = run_cleanrl._make_mixer(algo, n_agents, state_dim)
         q_tot = mixer(agent_qs, states)
         assert q_tot.shape == (4, 1)
+
+
+def test_svo_cli_flag_shapes_agent_rewards_while_preserving_raw_metrics():
+    import math
+
+    bench_utils = pytest.importorskip("scripts._bench_utils")
+    env_utils = pytest.importorskip("scripts.core.env_utils")
+
+    parser = bench_utils.get_standard_parser()
+    args = parser.parse_args(["--svo-angle", "45"])
+    assert args.svo_angle == 45.0
+
+    env, _ = env_utils.make_env(
+        preset="fair",
+        config_overrides={"max_episode_steps": 1, "max_energy": 50, "food_energy_value": 10},
+        vectorize_for_cleanrl_sb3=False,
+        svo_angle=args.svo_angle,
+    )
+    try:
+        env.reset(seed=0)
+        base = env.unwrapped
+        base.field[:] = 0
+        base.field[4, 4] = 1
+        base._food_level = 1.0
+        base.players[0].position = (4, 3)
+        base.players[1].position = (0, 0)
+        base._gen_valid_moves()
+
+        _, rewards, _, truncs, infos = env.step(
+            {"player_0": Action.LOAD.value, "player_1": Action.NONE.value}
+        )
+        raw_r0 = 10.0 * (math.log(50.0) - math.log(49.0))
+        expected_shaped = raw_r0 * math.cos(math.radians(45.0))
+
+        # Agents receive prosocial SVO-shaped rewards
+        assert rewards["player_0"] == pytest.approx(expected_shaped, rel=1e-5)
+        assert rewards["player_1"] == pytest.approx(expected_shaped, rel=1e-5)
+
+        # Metrics wrapper (inside SVO) still logs unshaped ecological rewards
+        assert truncs["player_0"] is True
+        metrics = infos["player_0"]["episode_metrics"]
+        assert metrics["reward_total"] == pytest.approx(raw_r0, rel=1e-5)
+        assert metrics["agent_rewards"]["agent_0"] == pytest.approx(raw_r0, rel=1e-5)
+        assert metrics["agent_rewards"]["agent_1"] == pytest.approx(0.0)
+    finally:
+        env.close()

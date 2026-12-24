@@ -283,12 +283,14 @@ def _init_cleanrl_context(
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
 
     overrides = env_overrides_from_args(args)
+    svo_angle = getattr(args, "svo_angle", None)
     env, env_config = make_env(
         args.preset,
         num_envs=args.num_envs,
         config_overrides=overrides,
         vectorize_for_cleanrl_sb3=True,
         num_cpus=args.num_cpus,
+        svo_angle=svo_angle,
     )
 
     n_agents = int(env_config["players"])
@@ -311,6 +313,7 @@ def _init_cleanrl_context(
         batch_size=args.batch_size,
         gamma=args.gamma,
         seed=args.seed,
+        svo_angle=svo_angle,
         **extra_config,
     )
     writer = SummaryWriter(log_dir / "tb")

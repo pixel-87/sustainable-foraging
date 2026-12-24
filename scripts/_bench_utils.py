@@ -238,4 +238,10 @@ def get_standard_parser(
         default=None,
         help="Override agent sight radius for partial observability / POMDP (default: preset value)",
     )
+    parser.add_argument(
+        "--svo-angle",
+        type=float,
+        default=None,
+        help="Social Value Orientation angle in degrees (0=selfish, 45=prosocial, 90=altruistic; default: disabled)",
+    )
     return parser
