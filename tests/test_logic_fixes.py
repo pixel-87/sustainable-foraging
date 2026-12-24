@@ -282,3 +282,29 @@ def test_adalign_paa_exact_values_episode_reset_and_rollout_carry():
         adv[2:], dones[2:], gamma, beta, num_envs=1, n_agents=2, initial_past_adv=carry
     )
     assert torch.allclose(torch.cat([aligned_part1, aligned_part2], dim=0), aligned, atol=1e-6)
+
+
+def test_run_benchmark_sweep_and_core_plans():
+    run_benchmark = pytest.importorskip("scripts.run_benchmark")
+    parser = run_benchmark.build_parser()
+
+    sweep_plan = run_benchmark.build_benchmark_plan(parser.parse_args(["--mode", "sweep"]))
+    assert len(sweep_plan) == 3
+    assert [s.seed for s in sweep_plan] == [11, 11, 11]
+    assert [s.preset for s in sweep_plan] == ["fair", "fair", "fair"]
+    for spec, expected_beta in zip(sweep_plan, ("0.5", "1.0", "5.0")):
+        assert "--recurrent" in spec.train_args
+        assert "--num-steps" in spec.train_args
+        assert "512" in spec.train_args
+        assert "--adalign-beta" in spec.train_args
+        assert expected_beta in spec.train_args
+
+    core_plan = run_benchmark.build_benchmark_plan(parser.parse_args(["--mode", "core"]))
+    # 2 presets (fair, fair_4p) * 7 variants * 5 seeds = 70 runs
+    assert len(core_plan) == 70
+    assert {s.seed for s in core_plan} == {11, 22, 33, 44, 55}
+    assert {s.preset for s in core_plan} == {"fair", "fair_4p"}
+    svo_specs = [s for s in core_plan if "--svo-angle" in s.train_args]
+    assert len(svo_specs) == 10
+    paa_specs = [s for s in core_plan if "--adalign-beta" in s.train_args]
+    assert len(paa_specs) == 10
