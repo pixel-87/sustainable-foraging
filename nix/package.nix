@@ -18,7 +18,6 @@ ps.buildPythonPackage {
       ../pyproject.toml
       ../README.md
       ../LICENSE
-      ../MANIFEST.in
       ../sustainable_foraging
       ../tests
     ];

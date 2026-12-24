@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=45", "wheel"]
+requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "sustainable-foraging"
 version = "2.0.0"
 description = "Sustainable Foraging environment for multi-agent RL"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = { text = "Apache-2.0" }
 authors = [
   { name = "Filippos Christianos" },
 ]
@@ -20,24 +20,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = [
-  "pytest",
-  "ruff",
-  "torch",
-  "stable-baselines3",
-  "supersuit",
-  "tensorboard",
-  "setuptools>=68.0.0",
-  "matplotlib",
-]
 test = ["pytest"]
 train = [
-  "torch",
-  "stable-baselines3",
-  "supersuit",
-  "tensorboard",
+  "matplotlib>=3.5.3",
   "setuptools>=68.0.0",
-  "matplotlib",
+  "stable-baselines3>=2.0.0",
+  "supersuit>=3.10.0",
+  "tensorboard>=2.11.2",
+  "torch>=2.5.0",
 ]
 rllib = [
   "ray[rllib]>=2.9",
@@ -48,76 +38,58 @@ rllib = [
 Homepage = "https://github.com/pixel-87/sustainable-foraging"
 Repository = "https://github.com/pixel-87/sustainable-foraging"
 
+[dependency-groups]
+dev = [
+  "pytest",
+  "ruff",
+  "matplotlib>=3.5.3",
+  "setuptools>=68.0.0",
+  "stable-baselines3>=2.0.0",
+  "supersuit>=3.10.0",
+  "tensorboard>=2.11.2",
+  "torch>=2.5.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["sustainable_foraging*"]
 
+[tool.setuptools.package-data]
+"sustainable_foraging.foraging" = ["icons/*.png"]
+
 [tool.ty.src]
 include = ["sustainable_foraging"]
-
 
 [tool.ruff]
 line-length = 100
 target-version = "py39"
-src = ["sustainable_foraging", "tests"] 
+src = ["sustainable_foraging", "tests"]
 
 [tool.ruff.lint]
 select = [
-    "E",      # pycodestyle errors
-    "W",      # pycodestyle warnings
-    "F",      # Pyflakes
-    "I",      # isort
-    "C901",   # mccabe complexity
-    "B",      # flake8-bugbear
-    "UP",     # pyupgrade
-    "SIM",    # flake8-simplify
-    "RUF",    # ruff-specific rules
+  "E",      # pycodestyle errors
+  "W",      # pycodestyle warnings
+  "F",      # Pyflakes
+  "I",      # isort
+  "C901",   # mccabe complexity
+  "B",      # flake8-bugbear
+  "UP",     # pyupgrade
+  "SIM",    # flake8-simplify
+  "RUF",    # ruff-specific rules
 ]
 ignore = [
-    "E501",   # Line length handled by formatter
+  "E501",   # Line length handled by formatter
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/**" = ["C901"]
 
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-skip-magic-trailing-comma = false
-line-ending = "auto"
-
-[tool.mypy]
-python_version = "3.9"
-check_untyped_defs = true
-disallow_untyped_defs = false # Start lenient
-ignore_missing_imports = true
-warn_unused_ignores = true
-warn_redundant_casts = true
-show_error_codes = true
-
 [tool.pytest.ini_options]
-minversion = "6.0"
 addopts = "-ra -q --strict-markers"
-testpaths = [
-    "tests",
-]
+testpaths = ["tests"]
 filterwarnings = [
-    "ignore::DeprecationWarning",
-    "ignore::UserWarning",
-]
-
-[dependency-groups]
-dev = [
-    "matplotlib>=3.5.3",
-    "setuptools>=68.0.0",
-    "stable-baselines3>=2.0.0",
-    "supersuit>=3.10.0",
-    "tensorboard>=2.11.2",
-    "torch>=2.5.0",
-]
-rllib = [
-    "ray[rllib]>=2.9",
-    "torch>=2.5.0",
+  "ignore::DeprecationWarning",
+  "ignore::UserWarning",
 ]
 
 [[tool.uv.index]]
