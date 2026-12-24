@@ -8,16 +8,9 @@ version = "2.0.0"
 description = "Sustainable Foraging environment for multi-agent RL"
 readme = "README.md"
 license = { text = "Apache-2.0" }
-authors = [
-  { name = "Filippos Christianos" },
-]
+authors = [{ name = "Edward Thomas" }]
 requires-python = ">=3.9"
-dependencies = [
-  "numpy",
-  "gymnasium",
-  "pyglet<2",
-  "pettingzoo",
-]
+dependencies = ["numpy", "gymnasium", "pyglet<2", "pettingzoo"]
 
 [project.optional-dependencies]
 test = ["pytest"]
@@ -29,10 +22,7 @@ train = [
   "tensorboard>=2.11.2",
   "torch>=2.5.0",
 ]
-rllib = [
-  "ray[rllib]>=2.9",
-  "torch>=2.5.0",
-]
+rllib = ["ray[rllib]>=2.9", "torch>=2.5.0"]
 
 [project.urls]
 Homepage = "https://github.com/pixel-87/sustainable-foraging"
@@ -67,18 +57,18 @@ src = ["sustainable_foraging", "tests"]
 
 [tool.ruff.lint]
 select = [
-  "E",      # pycodestyle errors
-  "W",      # pycodestyle warnings
-  "F",      # Pyflakes
-  "I",      # isort
-  "C901",   # mccabe complexity
-  "B",      # flake8-bugbear
-  "UP",     # pyupgrade
-  "SIM",    # flake8-simplify
-  "RUF",    # ruff-specific rules
+  "E",    # pycodestyle errors
+  "W",    # pycodestyle warnings
+  "F",    # Pyflakes
+  "I",    # isort
+  "C901", # mccabe complexity
+  "B",    # flake8-bugbear
+  "UP",   # pyupgrade
+  "SIM",  # flake8-simplify
+  "RUF",  # ruff-specific rules
 ]
 ignore = [
-  "E501",   # Line length handled by formatter
+  "E501", # Line length handled by formatter
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -87,10 +77,7 @@ ignore = [
 [tool.pytest.ini_options]
 addopts = "-ra -q --strict-markers"
 testpaths = ["tests"]
-filterwarnings = [
-  "ignore::DeprecationWarning",
-  "ignore::UserWarning",
-]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
 
 [[tool.uv.index]]
 name = "pytorch-rocm"
@@ -98,7 +85,5 @@ url = "https://download.pytorch.org/whl/rocm6.1"
 explicit = false
 
 [tool.uv.sources]
-torch = [
-  { index = "pytorch-rocm", marker = "sys_platform == 'linux'" },
-]
+torch = [{ index = "pytorch-rocm", marker = "sys_platform == 'linux'" }]
 "pytorch-triton-rocm" = { index = "pytorch-rocm" }

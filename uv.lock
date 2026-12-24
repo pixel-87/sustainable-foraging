@@ -3691,18 +3691,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-dev = [
-    { name = "matplotlib", version = "3.9.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "matplotlib", version = "3.10.8", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
-    { name = "pytest", version = "8.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "pytest", version = "9.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
-    { name = "ruff" },
-    { name = "setuptools" },
-    { name = "stable-baselines3" },
-    { name = "supersuit" },
-    { name = "tensorboard" },
-    { name = "torch" },
-]
 rllib = [
     { name = "ray", version = "2.51.2", source = { registry = "https://pypi.org/simple" }, extra = ["rllib"], marker = "python_full_version < '3.10'" },
     { name = "ray", version = "2.52.1", source = { registry = "https://pypi.org/simple" }, extra = ["rllib"], marker = "python_full_version >= '3.10'" },
@@ -3726,59 +3714,45 @@ train = [
 dev = [
     { name = "matplotlib", version = "3.9.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "matplotlib", version = "3.10.8", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "pytest", version = "8.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "pytest", version = "9.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "ruff" },
     { name = "setuptools" },
     { name = "stable-baselines3" },
     { name = "supersuit" },
     { name = "tensorboard" },
     { name = "torch" },
 ]
-rllib = [
-    { name = "ray", version = "2.51.2", source = { registry = "https://pypi.org/simple" }, extra = ["rllib"], marker = "python_full_version < '3.10'" },
-    { name = "ray", version = "2.52.1", source = { registry = "https://pypi.org/simple" }, extra = ["rllib"], marker = "python_full_version >= '3.10'" },
-    { name = "torch" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "gymnasium" },
-    { name = "matplotlib", marker = "extra == 'dev'" },
-    { name = "matplotlib", marker = "extra == 'train'" },
+    { name = "matplotlib", marker = "extra == 'train'", specifier = ">=3.5.3" },
     { name = "numpy" },
     { name = "pettingzoo" },
     { name = "pyglet", specifier = "<2" },
-    { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "ray", extras = ["rllib"], marker = "extra == 'rllib'", specifier = ">=2.9" },
-    { name = "ruff", marker = "extra == 'dev'" },
-    { name = "setuptools", marker = "extra == 'dev'", specifier = ">=68.0.0" },
     { name = "setuptools", marker = "extra == 'train'", specifier = ">=68.0.0" },
-    { name = "stable-baselines3", marker = "extra == 'dev'" },
-    { name = "stable-baselines3", marker = "extra == 'train'" },
-    { name = "supersuit", marker = "extra == 'dev'" },
-    { name = "supersuit", marker = "extra == 'train'" },
-    { name = "tensorboard", marker = "extra == 'dev'" },
-    { name = "tensorboard", marker = "extra == 'train'" },
-    { name = "torch", marker = "sys_platform == 'linux' and extra == 'dev'", index = "https://download.pytorch.org/whl/rocm6.1" },
+    { name = "stable-baselines3", marker = "extra == 'train'", specifier = ">=2.0.0" },
+    { name = "supersuit", marker = "extra == 'train'", specifier = ">=3.10.0" },
+    { name = "tensorboard", marker = "extra == 'train'", specifier = ">=2.11.2" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'rllib'", specifier = ">=2.5.0", index = "https://download.pytorch.org/whl/rocm6.1" },
-    { name = "torch", marker = "sys_platform == 'linux' and extra == 'train'", index = "https://download.pytorch.org/whl/rocm6.1" },
-    { name = "torch", marker = "sys_platform != 'linux' and extra == 'dev'" },
+    { name = "torch", marker = "sys_platform == 'linux' and extra == 'train'", specifier = ">=2.5.0", index = "https://download.pytorch.org/whl/rocm6.1" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'rllib'", specifier = ">=2.5.0" },
-    { name = "torch", marker = "sys_platform != 'linux' and extra == 'train'" },
+    { name = "torch", marker = "sys_platform != 'linux' and extra == 'train'", specifier = ">=2.5.0" },
 ]
-provides-extras = ["dev", "test", "train", "rllib"]
+provides-extras = ["test", "train", "rllib"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "matplotlib", specifier = ">=3.5.3" },
+    { name = "pytest" },
+    { name = "ruff" },
     { name = "setuptools", specifier = ">=68.0.0" },
     { name = "stable-baselines3", specifier = ">=2.0.0" },
     { name = "supersuit", specifier = ">=3.10.0" },
     { name = "tensorboard", specifier = ">=2.11.2" },
-    { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.5.0" },
-    { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.5.0", index = "https://download.pytorch.org/whl/rocm6.1" },
-]
-rllib = [
-    { name = "ray", extras = ["rllib"], specifier = ">=2.9" },
     { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.5.0" },
     { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.5.0", index = "https://download.pytorch.org/whl/rocm6.1" },
 ]
