@@ -2,84 +2,34 @@
   description = "Sustainable Foraging with PettingZoo";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
-    pyproject-nix = {
-      url = "github:pyproject-nix/pyproject.nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    uv2nix = {
-      url = "github:pyproject-nix/uv2nix";
-      inputs.pyproject-nix.follows = "pyproject-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    pyproject-build-systems = {
-      url = "github:pyproject-nix/build-system-pkgs";
-      inputs.pyproject-nix.follows = "pyproject-nix";
-      inputs.uv2nix.follows = "uv2nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
   };
 
-  outputs  = { self, nixpkgs, pyproject-nix, uv2nix, pyproject-build-systems }:
-  let
-    inherit (nixpkgs) lib legacyPackages;
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
 
-    forAllSystems = 
-      f: lib.genAttrs lib.systems.flakeExposed (
-        system: f {
-          inherit system;
-          pkgs = legacyPackages.${system};
-        }
-      );
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      packages = forAllSystems (pkgs: rec {
+        sustainable-foraging = import ./nix/package.nix { inherit pkgs; };
+        default = sustainable-foraging;
+      });
 
-    workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
+      devShells = forAllSystems (pkgs: {
+        default = import ./nix/shell.nix { inherit pkgs; };
+      });
 
-    overlay = workspace.mkPyprojectOverlay {
-      sourcePreference = "wheel";
+      checks = forAllSystems (pkgs: {
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      });
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
     };
-
-    editableOverlay = workspace.mkEditablePyprojectOverlay {
-      root = "$REPO_ROOT";
-    };
-
-    pythonSets = forAllSystems ({ system, pkgs }:
-      let
-        python = pkgs.python312;
-      in 
-      (pkgs.callPackage pyproject-nix.build.packages { inherit python;}).overrideScope
-        (lib.composeManyExtensions [ 
-          pyproject-build-systems.overlays.wheel
-          overlay
-        ])
-    );
-  in 
-  {
-    packages = forAllSystems ({ system, pkgs }: {
-      sustainable-foraging = pkgs.callPackage ./nix/default.nix {
-        pythonSet = pythonSets.${system};
-        inherit workspace;
-        version = self.shortRev or "unstable"; 
-      };
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.sustainable-foraging;
-    });
-
-    overlays.default = final: _: {
-      sustainable-foraging = final.callPackage ./nix/default.nix {
-        pythonSet = pythonSets.${final.stdenv.hostPlatform.system};
-        inherit workspace;
-        version = self.shortRev or "unstable"; 
-      };
-    };
-
-    devShells = forAllSystems ({ system, pkgs }: {
-      default = pkgs.callPackage ./nix/shell.nix {
-        pythonSet = pythonSets.${system}.overrideScope editableOverlay;
-        inherit workspace;
-      };
-    });
-  };
-
 }

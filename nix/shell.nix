@@ -1,50 +1,46 @@
-{
-  mkShell,
-  stdenv,
-
-  # python tooling
-  pythonSet,
-  workspace,
-
-  uv,
-  ty,
-  ruff,
-
-  # graphics
-  xvfb-run,
-  zlib,
-  zstd,
-  libGL,
-  libGLU,
-  xorg,
-  freetype,
-  fontconfig,
-}:
-
+{ pkgs }:
 let
-  virtualenv = pythonSet.mkVirtualEnv "sustainable-foraging-dev-env" workspace.deps.all;
+  python = pkgs.python312;
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
+  runtimeLibs = with pkgs; [
+    stdenv.cc.cc.lib
+    zlib
+    zstd
+    libGL
+    libGLU
+    libx11
+    libxcursor
+    libxi
+    libxinerama
+    freetype
+    fontconfig
+  ];
 in
-mkShell {
-  inputsFrom = [ virtualenv ];
-
+pkgs.mkShell {
   packages = [
+    python
+  ]
+  ++ (with pkgs; [
     uv
-    ty 
+    ty
     ruff
-    xvfb-run
+  ])
+  ++ pkgs.lib.optionals isLinux [
+    pkgs.xvfb-run
   ];
 
   env = {
-    UV_NO_SYNC = "1";
-    UV_PYTHON = pythonSet.python.interpreter;
+    UV_PYTHON = python.interpreter;
     UV_PYTHON_DOWNLOADS = "never";
+  }
+  // pkgs.lib.optionalAttrs isLinux {
+    LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
   };
 
   shellHook = ''
     unset PYTHONPATH
-    export REPO_ROOT=$(git rev-parse --show-toplevel)
-    export LD_LIBRARY_PATH=${stdenv.cc.cc.lib}/lib:${zlib}/lib:${zstd.out}/lib:${libGL}/lib:${libGLU}/lib:${xorg.libX11}/lib:${xorg.libXcursor}/lib:${xorg.libXi}/lib:${xorg.libXinerama}/lib:${freetype}/lib:${fontconfig.lib}/lib:$LD_LIBRARY_PATH
-    export HSA_OVERRIDE_GFX_VERSION=10.3.0
+    ${pkgs.lib.optionalString isLinux ''
+      export HSA_OVERRIDE_GFX_VERSION="''${HSA_OVERRIDE_GFX_VERSION:-10.3.0}"
+    ''}
   '';
-
 }

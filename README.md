@@ -45,12 +45,14 @@ uv sync
 
 #### Using Nix
 
-Nix handles the dependency environment automatically, so no pip install needed. Just run `nix develop` (or `direnv allow` for automatic activation). The project uses [uv2nix](https://github.com/adis-blomer/uv2nix) to generate Nix derivations from `pyproject.toml` and `uv.lock`.
+Nix provides Python, `uv`, `ruff`, `ty`, and the required OpenGL/X11 runtime libraries automatically. Run `nix develop` (or `direnv allow` for automatic activation), then sync Python dependencies with `uv`:
 
 ```bash
 nix develop
 # or
 direnv allow
+
+uv sync
 ```
 
 Otherwise, see the sections above for `pip` or `uv` installation.
