@@ -8,7 +8,11 @@ import gymnasium as gym
 import numpy as np
 from gymnasium.utils import seeding
 from pettingzoo import AECEnv
-from pettingzoo.utils import AgentSelector
+
+try:
+    from pettingzoo.utils import AgentSelector
+except ImportError:
+    from pettingzoo.utils import agent_selector as AgentSelector
 
 from .sustainable_benchmark import compute_critical_alpha
 
@@ -109,10 +113,8 @@ class ForagingEnv(AECEnv):
         energy_depletion_rate=1,
         food_regeneration_rate=None,  # a: logistic replenishment rate (None = auto-scale to Knife-Edge)
         num_food_zones=2,
-        normalize_reward=True,
         grid_observation=False,
         observe_agent_energy=True,
-        penalty=0.0,
         render_mode=None,
     ):
         """Initializes the environment with grid, food, and agent scaling parameters."""
@@ -129,8 +131,6 @@ class ForagingEnv(AECEnv):
             field_size = (8, 8)
 
         self.field = np.zeros(field_size, np.int32)
-
-        self.penalty = penalty
 
         self.max_energy = max_energy
         self.food_energy_value = food_energy_value
@@ -176,7 +176,6 @@ class ForagingEnv(AECEnv):
         self._valid_actions = {}
         self._max_episode_steps = max_episode_steps
 
-        self._normalize_reward = normalize_reward
         self._grid_observation = grid_observation
         self._observe_agent_energy = observe_agent_energy
 
@@ -506,89 +505,59 @@ class ForagingEnv(AECEnv):
 
         return obs
 
-    def _make_global_grid_arrays(self):
-        """
-        Create global arrays for grid observation space
-        """
-        grid_shape_x, grid_shape_y = self.field_size
-        grid_shape_x += 2 * self.sight
-        grid_shape_y += 2 * self.sight
-        grid_shape = (grid_shape_x, grid_shape_y)
+    def _make_local_grid_array(self, agent_x: int, agent_y: int) -> np.ndarray:
+        """Build the 3-channel (agents, foods, access) local grid patch centered on one agent."""
+        patch_size = 2 * self.sight + 1
+        shape = (patch_size, patch_size)
 
-        agents_layer = np.zeros(grid_shape, dtype=np.float32)
+        agents_layer = np.zeros(shape, dtype=np.float32)
+        foods_layer = np.zeros(shape, dtype=np.float32)
+        access_layer = np.zeros(shape, dtype=np.float32)
+
+        r0 = max(0, agent_x - self.sight)
+        r1 = min(self.rows, agent_x + self.sight + 1)
+        c0 = max(0, agent_y - self.sight)
+        c1 = min(self.cols, agent_y + self.sight + 1)
+
+        lr0 = r0 - (agent_x - self.sight)
+        lr1 = lr0 + (r1 - r0)
+        lc0 = c0 - (agent_y - self.sight)
+        lc1 = lc0 + (c1 - c0)
+
+        field_slice = self.field[r0:r1, c0:c1]
+        foods_layer[lr0:lr1, lc0:lc1] = field_slice
+        access_layer[lr0:lr1, lc0:lc1] = (field_slice == 0).astype(np.float32)
+
         for player in self.players:
             if player.position is None:
                 continue
-            player_x, player_y = player.position
-            if self._observe_agent_energy:
-                agents_layer[player_x + self.sight, player_y + self.sight] = player.energy
-            else:
-                agents_layer[player_x + self.sight, player_y + self.sight] = 1
-
-        foods_layer = np.zeros(grid_shape, dtype=np.float32)
-        foods_layer[self.sight : -self.sight, self.sight : -self.sight] = self.field.copy()
-
-        access_layer = np.ones(grid_shape, dtype=np.float32)
-        # out of bounds not accessible
-        access_layer[: self.sight, :] = 0.0
-        access_layer[-self.sight :, :] = 0.0
-        access_layer[:, : self.sight] = 0.0
-        access_layer[:, -self.sight :] = 0.0
-        # agent locations are not accessible
-        for player in self.players:
-            if player.position is None:
-                continue
-            player_x, player_y = player.position
-            access_layer[player_x + self.sight, player_y + self.sight] = 0.0
-        # food locations are not accessible
-        foods_x, foods_y = self.field.nonzero()
-        for x, y in zip(foods_x, foods_y):
-            access_layer[x + self.sight, y + self.sight] = 0.0
+            px, py = player.position
+            if r0 <= px < r1 and c0 <= py < c1:
+                lx = px - agent_x + self.sight
+                ly = py - agent_y + self.sight
+                agents_layer[lx, ly] = player.energy if self._observe_agent_energy else 1.0
+                access_layer[lx, ly] = 0.0
 
         return np.stack([agents_layer, foods_layer, access_layer])
 
-    def _get_agent_grid_bounds(self, agent_x, agent_y):
-        return (
-            agent_x,
-            agent_x + 2 * self.sight + 1,
-            agent_y,
-            agent_y + 2 * self.sight + 1,
-        )
+    def _make_player_obs(self, player_idx: int) -> np.ndarray:
+        """Build and validate the observation for a single player."""
+        player = self.players[player_idx]
+        space = self.observation_spaces[self.possible_agents[player_idx]]
+
+        if self._grid_observation:
+            if player.position is None:
+                obs = np.zeros(space.shape, dtype=np.float32)
+            else:
+                obs = self._make_local_grid_array(*player.position)
+        else:
+            obs = self._make_obs_array(self._make_obs(player))
+
+        assert space.contains(obs), f"obs space error: obs: {obs}, obs_space: {space}"
+        return obs
 
     def _make_gym_obs(self):
-        observations = [self._make_obs(player) for player in self.players]
-        if self._grid_observation:
-            layers = self._make_global_grid_arrays()
-            agents_bounds = [
-                self._get_agent_grid_bounds(*player.position)
-                if player.position is not None
-                else None
-                for player in self.players
-            ]
-
-            # Reorder to match players
-            ordered_nobs = []
-            for i, bounds in enumerate(agents_bounds):
-                if bounds is not None:
-                    start_x, end_x, start_y, end_y = bounds
-                    ordered_nobs.append(layers[:, start_x:end_x, start_y:end_y])
-                else:
-                    ordered_nobs.append(
-                        np.zeros(
-                            self.observation_spaces[self.possible_agents[i]].shape, dtype=np.float32
-                        )
-                    )
-            nobs = tuple(ordered_nobs)
-        else:
-            nobs = tuple([self._make_obs_array(obs) for obs in observations])
-
-        # check the space of obs
-        for i, obs in enumerate(nobs):
-            assert self.observation_spaces[self.possible_agents[i]].contains(obs), (
-                f"obs space error: obs: {obs}, obs_space: {self.observation_spaces[self.possible_agents[i]]}"
-            )
-
-        return nobs
+        return tuple(self._make_player_obs(i) for i in range(len(self.players)))
 
     def _get_info(self):
         return {
@@ -651,8 +620,7 @@ class ForagingEnv(AECEnv):
 
     def observe(self, agent):
         """Return the observation for the specified agent."""
-        obs = self._make_gym_obs()
-        return obs[self.agent_name_mapping[agent]]
+        return self._make_player_obs(self.agent_name_mapping[agent])
 
     def last(self, observe=True):
         """Return observation, cumulative reward, terminated, truncated, info for the current agent.

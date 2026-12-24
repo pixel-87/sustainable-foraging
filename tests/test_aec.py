@@ -23,9 +23,7 @@ def simple2p1f():
         max_num_food=1,
         sight=8,
         max_episode_steps=50,
-        normalize_reward=True,
         grid_observation=False,
-        penalty=0.0,
     )
     env.reset()
 
@@ -57,9 +55,7 @@ def simple2p1f_sight1():
         max_num_food=1,
         sight=1,
         max_episode_steps=50,
-        normalize_reward=True,
         grid_observation=False,
-        penalty=0.0,
     )
     env.reset()
 
@@ -90,9 +86,7 @@ def simple2p1f_sight2():
         max_num_food=1,
         sight=2,
         max_episode_steps=50,
-        normalize_reward=True,
         grid_observation=False,
-        penalty=0.0,
     )
     env.reset()
 
@@ -122,9 +116,7 @@ def test_aec_api():
         max_num_food=2,
         sight=8,
         max_episode_steps=50,
-        normalize_reward=True,
         grid_observation=False,
-        penalty=0.0,
     )
 
     # api_test checks for compliance with PettingZoo AEC API
@@ -652,6 +644,43 @@ def test_failed_loads_and_independent_info_dicts():
 
     assert env.infos["player_0"]["failed_loads"] == 1
     assert env.infos["player_0"] is not env.infos["player_1"]
+
+
+def test_single_agent_observe_and_grid_observation():
+    """observe(agent) builds per-agent observations matching _make_gym_obs for grid_observation=True."""
+    env = ForagingEnv(
+        players=2,
+        field_size=(6, 6),
+        max_num_food=2,
+        sight=2,
+        grid_observation=True,
+    )
+    env.reset(seed=0)
+    env.field[:] = 0
+    env.field[0, 1] = 1
+    env.players[0].position = (0, 0)
+    env.players[0].energy = 40
+    env.players[1].position = (1, 1)
+    env.players[1].energy = 30
+    env._gen_valid_moves()
+
+    obs_p0 = env.observe("player_0")
+    obs_p1 = env.observe("player_1")
+    all_obs = env._make_gym_obs()
+
+    assert np.array_equal(obs_p0, all_obs[0])
+    assert np.array_equal(obs_p1, all_obs[1])
+    # Center of p0's 5x5 patch (2, 2) is p0 itself at (0, 0)
+    assert obs_p0[0, 2, 2] == 40
+    # p1 at (1, 1) is at local offset (+1, +1) -> (3, 3)
+    assert obs_p0[0, 3, 3] == 30
+    # Food at (0, 1) is at local offset (0, +1) -> (2, 3)
+    assert obs_p0[1, 2, 3] == 1
+    # Out-of-bounds cells (top/left of (0,0)) are inaccessible (0); empty in-bounds (1,0)->(3,2) is accessible (1)
+    assert obs_p0[2, 0, 0] == 0
+    assert obs_p0[2, 2, 2] == 0
+    assert obs_p0[2, 2, 3] == 0
+    assert obs_p0[2, 3, 2] == 1
 
 
 if __name__ == "__main__":
