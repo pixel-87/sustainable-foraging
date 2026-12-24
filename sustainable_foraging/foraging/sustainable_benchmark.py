@@ -91,7 +91,7 @@ def compute_critical_alpha(
 
 
 # ---------------------------------------------------------------------------
-# Presets – α is set to the critical threshold so that only near-perfect
+# Presets - alpha is set to the critical threshold so that only near-perfect
 # agents can sustain the environment.  Difficulty comes from the cost
 # multiplier assumption:
 #   easy  → c=1.0  (generous: assumes minimal movement cost)
@@ -138,7 +138,7 @@ _HARD_PARAMS: dict[str, Any] = {
     "grid_observation": True,
 }
 
-# Compute α_critical for each preset
+# Compute alpha_critical for each preset
 for _params, _c in [(_EASY_PARAMS, 1.0), (_FAIR_PARAMS, 1.5), (_HARD_PARAMS, 2.0)]:
     _params["food_regeneration_rate"] = round(
         compute_critical_alpha(

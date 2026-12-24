@@ -184,7 +184,6 @@ def _run_mappo(args: argparse.Namespace) -> None:
     values_buf = torch.zeros((args.num_steps, num_envs_total), device=device)
 
     global_step = 0
-    time.time()
     next_obs_np, _ = env.reset()
     next_obs = torch.tensor(next_obs_np, dtype=torch.float32, device=device).reshape(
         num_envs_total, -1
@@ -260,7 +259,6 @@ def _run_mappo(args: argparse.Namespace) -> None:
         b_actions = actions_buf.reshape(-1)
         b_advantages = advantages.reshape(-1)
         b_returns = returns.reshape(-1)
-        values_buf.reshape(-1)
 
         b_inds = np.arange(batch_size)
         clipfracs = []
@@ -277,7 +275,6 @@ def _run_mappo(args: argparse.Namespace) -> None:
                 ratio = logratio.exp()
 
                 with torch.no_grad():
-                    ((ratio - 1) - logratio).mean().item()
                     clipfracs.append(((ratio - 1.0).abs() > args.clip_coef).float().mean().item())
 
                 mb_advantages = b_advantages[mb_inds]
@@ -423,9 +420,7 @@ def _run_dqn(args: argparse.Namespace) -> None:
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(
-                list(q_network.parameters()) + list(mixer.parameters())
-                if "mixer" in locals()
-                else q_network.parameters(),
+                q_network.parameters(),
                 getattr(args, "max_grad_norm", 10.0),
             )
             optimizer.step()
@@ -704,9 +699,7 @@ def _run_qmix(args: argparse.Namespace) -> None:
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(
-                list(q_network.parameters()) + list(mixer.parameters())
-                if "mixer" in locals()
-                else q_network.parameters(),
+                list(q_network.parameters()) + list(mixer.parameters()),
                 getattr(args, "max_grad_norm", 10.0),
             )
             optimizer.step()
@@ -907,9 +900,7 @@ def _run_vdn(args: argparse.Namespace) -> None:
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(
-                list(q_network.parameters()) + list(mixer.parameters())
-                if "mixer" in locals()
-                else q_network.parameters(),
+                list(q_network.parameters()) + list(mixer.parameters()),
                 getattr(args, "max_grad_norm", 10.0),
             )
             optimizer.step()

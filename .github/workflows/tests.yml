@@ -20,7 +20,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Deps
-        run: pip install ".[test,dev]"
+        run: pip install ".[test]"
 
       - name: Run Pytest
         run: pytest tests/

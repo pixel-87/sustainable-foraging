@@ -92,9 +92,10 @@ def greedy_policy(obs, env, agent):
 
 def evaluate(policy_fn, policy_name, num_episodes=500, sight=2, seed=1):
     # Initialize the base AEC environment with the fair preset
-    from core.log_utils import ForagingMetricsWrapper
     from sustainable_foraging.foraging import AECForagingEnv
     from sustainable_foraging.foraging.sustainable_benchmark import get_preset
+
+    from scripts.core.log_utils import ForagingMetricsWrapper
 
     env_config = get_preset("fair")
     env_config["sight"] = sight
@@ -121,9 +122,12 @@ def evaluate(policy_fn, policy_name, num_episodes=500, sight=2, seed=1):
             env.step(action)
 
             # Check if this agent finished the episode and recorded metrics
-            if (terminated or truncated) and "episode_metrics" in info:
-                if len(metrics) == 0 or info["episode_metrics"] != metrics[-1]:
-                    metrics.append(info["episode_metrics"])
+            if (
+                (terminated or truncated)
+                and "episode_metrics" in info
+                and (len(metrics) == 0 or info["episode_metrics"] != metrics[-1])
+            ):
+                metrics.append(info["episode_metrics"])
 
     # Only keep exactly num_episodes
     metrics = metrics[:num_episodes]

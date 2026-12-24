@@ -1,5 +1,9 @@
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
+
+OUTPUT_DIR = Path(__file__).resolve().parent
 
 K = 2
 alpha = 1.6  # critical alpha from sustainable_benchmark.py Fair preset
@@ -68,9 +72,7 @@ ax1.set_ylim(0, K + 0.1)
 ax1.grid(True, alpha=0.3)
 ax1.legend(loc="lower right")
 plt.tight_layout()
-plt.savefig(
-    "/home/pixel/code/dissertation/sustainable-foraging/graphs/graph1_natural_regrowth.png", dpi=150
-)
+plt.savefig(OUTPUT_DIR / "graph1_natural_regrowth.png", dpi=150)
 plt.close()
 
 fig2, ax2 = plt.subplots(figsize=(10, 6))
@@ -133,10 +135,7 @@ ax2.text(
 )
 
 plt.tight_layout()
-plt.savefig(
-    "/home/pixel/code/dissertation/sustainable-foraging/graphs/graph2_regrowth_parabola.png",
-    dpi=150,
-)
+plt.savefig(OUTPUT_DIR / "graph2_regrowth_parabola.png", dpi=150)
 plt.close()
 
 print("Graphs saved:")

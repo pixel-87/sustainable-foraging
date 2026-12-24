@@ -694,7 +694,7 @@ def backend_is_interactive() -> bool:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Visualize LB-Foraging training")
+    parser = argparse.ArgumentParser(description="Visualize Sustainable Foraging training")
     parser.add_argument("log_dir", nargs="?", default=None, help="Run directory")
     parser.add_argument("--compare", action="store_true", help="Compare completed runs")
     parser.add_argument("--window", type=int, default=25, help="Smoothing window (default: 25)")
@@ -724,7 +724,9 @@ def main() -> None:
     else:
         log_dir = find_latest_run(logs_root)
         if log_dir is None:
-            print("No runs found. Train first: uv run python -m scripts.train_sb3")
+            print(
+                "No runs found. Train first: uv run python -m scripts.train --library sb3 --algorithm ppo"
+            )
             sys.exit(1)
         print(f"Using latest run: {log_dir}")
 

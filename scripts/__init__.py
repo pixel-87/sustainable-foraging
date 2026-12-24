@@ -1,1 +1,1 @@
-"""Utility training and evaluation scripts for lb-foraging."""
+"""Utility training and evaluation scripts for sustainable-foraging."""

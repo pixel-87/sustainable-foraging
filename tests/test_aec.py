@@ -456,9 +456,6 @@ def test_collision_detection():
     env.field[:] = 0  # Clear field
     env._gen_valid_moves()
 
-    env.players[0].position
-    env.players[1].position
-
     # Both try to move to the same location
     actions = [Action.EAST.value, Action.WEST.value]  # Both move towards (4,5)/(4,4)
 

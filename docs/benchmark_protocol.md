@@ -42,7 +42,7 @@ Difficulty is controlled by the cost multiplier `c` assumption.
 - `batch_size=2048`
 - `eval_episodes=20`
 
-These defaults are set in `BENCHMARK_TRAINING_DEFAULTS` and used by `scripts/train_sb3.py`.
+These defaults are set in `BENCHMARK_TRAINING_DEFAULTS` and used by `scripts/train.py`.
 
 ## Fixed Seed Splits
 
@@ -59,9 +59,9 @@ These are defined in `BENCHMARK_SEEDS`.
 
 ## Useful Commands
 
-- Show presets:
-  - `python -m scripts.train_sb3 --list-presets`
-- Show benchmark defaults/seeds:
-  - `python -m scripts.train_sb3 --show-benchmark-settings`
-- Train with fixed defaults:
-  - `python -m scripts.train_sb3 --preset fair`
+- Show CLI options and available presets/algorithms:
+  - `python -m scripts.train --help`
+- Train PPO with fixed defaults on the `fair` preset:
+  - `python -m scripts.train --library sb3 --algorithm ppo --preset fair`
+- Train QMIX with CleanRL on the `fair` preset:
+  - `python -m scripts.train --library cleanrl --algorithm qmix --preset fair`

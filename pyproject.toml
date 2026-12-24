@@ -17,8 +17,6 @@ dependencies = [
   "gymnasium",
   "pyglet<2",
   "pettingzoo",
-  "xuance>=1.4.1",
-  "matplotlib>=3.9.4",
 ]
 
 [project.optional-dependencies]
@@ -39,10 +37,11 @@ train = [
   "supersuit",
   "tensorboard",
   "setuptools>=68.0.0",
+  "matplotlib",
 ]
 rllib = [
-    "ray[rllib]>=2.9",
-    "torch>=2.5.0",
+  "ray[rllib]>=2.9",
+  "torch>=2.5.0",
 ]
 
 [project.urls]
@@ -51,6 +50,7 @@ Repository = "https://github.com/pixel-87/sustainable-foraging"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["sustainable_foraging*"]
 
 [tool.ty.src]
 include = ["sustainable_foraging"]
@@ -58,7 +58,7 @@ include = ["sustainable_foraging"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py38"  # Bump to slightly newer, since 3.7 is really EOL
+target-version = "py39"
 src = ["sustainable_foraging", "tests"] 
 
 [tool.ruff.lint]
@@ -77,6 +77,9 @@ ignore = [
     "E501",   # Line length handled by formatter
 ]
 
+[tool.ruff.lint.per-file-ignores]
+"scripts/**" = ["C901"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
@@ -84,7 +87,7 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 [tool.mypy]
-python_version = "3.8"
+python_version = "3.9"
 check_untyped_defs = true
 disallow_untyped_defs = false # Start lenient
 ignore_missing_imports = true

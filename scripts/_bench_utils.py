@@ -13,7 +13,7 @@ import json
 import time
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from sustainable_foraging.foraging.sustainable_benchmark import (
     BENCHMARK_NAME,
@@ -31,7 +31,7 @@ class MetricsTracker:
     :meth:`on_episode_end` with the accumulated stats for a finished episode.
     """
 
-    CSV_COLUMNS: list[str] = [
+    CSV_COLUMNS: ClassVar[list[str]] = [
         "episode",
         "timestep",
         "wall_time",
@@ -59,7 +59,7 @@ class MetricsTracker:
 
     def __init__(self, csv_path: str | Path) -> None:
         self.csv_path: Path = Path(csv_path)
-        self._csv_file: TextIOWrapper = open(self.csv_path, "w", newline="")
+        self._csv_file: TextIOWrapper = open(self.csv_path, "w", newline="")  # noqa: SIM115
         self._csv_writer: Any = csv.writer(self._csv_file)
         self._csv_writer.writerow(self.CSV_COLUMNS)
         self._ep_count: int = 0

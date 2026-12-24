@@ -106,7 +106,7 @@ def main():
         ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, pos: f"{x / 1e6:g}M"))
         ax.grid(True, alpha=0.3)
 
-    for m_key, m_title, m_ylabel, ax_sub, ax_ind in metric_specs:
+    for _m_key, m_title, m_ylabel, ax_sub, ax_ind in metric_specs:
         format_axes(ax_sub, m_title, m_ylabel)
         format_axes(ax_ind, m_title, m_ylabel)
 
@@ -127,7 +127,7 @@ def main():
 
         final_stats = {"label": label}
 
-        for m_key, m_title, m_ylabel, ax_sub, ax_ind in metric_specs:
+        for m_key, _m_title, _m_ylabel, ax_sub, ax_ind in metric_specs:
             interp_lines = []
             for r in group_runs:
                 interp_y = np.interp(algo_x, r["ts"], r[m_key])
@@ -213,7 +213,7 @@ def main():
         handles, labels, loc="lower center", ncol=len(groups), bbox_to_anchor=(0.5, 0.02)
     )
 
-    for m_key, m_title, m_ylabel, ax_sub, ax_ind in metric_specs:
+    for _m_key, _m_title, _m_ylabel, _ax_sub, ax_ind in metric_specs:
         ax_ind.legend(loc="best")
 
     fig_all.tight_layout(rect=[0, 0.08, 1, 1])
@@ -230,7 +230,7 @@ def main():
     fig_rew.savefig(out / "comparison_reward_appendix.png", dpi=200)
 
     # Crop the x-axis to 2M for the main figures
-    for m_key, m_title, m_ylabel, ax_sub, ax_ind in metric_specs:
+    for _m_key, _m_title, _m_ylabel, ax_sub, ax_ind in metric_specs:
         ax_sub.set_xlim(0, 2_000_000)
         ax_ind.set_xlim(0, 2_000_000)
 

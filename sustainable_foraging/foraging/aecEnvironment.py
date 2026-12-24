@@ -8,7 +8,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium.utils import seeding
 from pettingzoo import AECEnv
-from pettingzoo.utils import agent_selector
+from pettingzoo.utils import AgentSelector
 
 
 class Action(Enum):
@@ -185,7 +185,7 @@ class ForagingEnv(AECEnv):
         self.agent_name_mapping = dict(
             zip(self.possible_agents, list(range(len(self.possible_agents))))
         )
-        self._agent_selector = agent_selector(self.possible_agents)
+        self._agent_selector = AgentSelector(self.possible_agents)
 
         self.action_spaces = {agent: gym.spaces.Discrete(6) for agent in self.possible_agents}
         self.observation_spaces = {
@@ -465,7 +465,7 @@ class ForagingEnv(AECEnv):
                 <= 2 * self.sight
             ],
             # todo also check max?
-            field=np.copy(self.neighborhood(*player.position, self.sight))
+            field=np.copy(self.neighborhood(player.position[0], player.position[1], self.sight))
             if player.position is not None
             else np.zeros((2 * self.sight + 1, 2 * self.sight + 1), np.int32),
             game_over=self.game_over,
@@ -637,7 +637,7 @@ class ForagingEnv(AECEnv):
         self.truncations = {agent: False for agent in self.agents}
         self.infos = {agent: {} for agent in self.agents}
 
-        self._agent_selector = agent_selector(self.agents)
+        self._agent_selector = AgentSelector(self.agents)
         self.agent_selection = self._agent_selector.reset()
         self._actions = {agent: None for agent in self.agents}
 
@@ -827,7 +827,7 @@ class ForagingEnv(AECEnv):
 
         for p in self.players:
             p.reward = 0
-            if not p.is_dead:
+            if not p.is_dead and p.energy is not None:
                 p.energy -= self.energy_depletion_rate
 
         # Reset per-step metric counters
@@ -846,7 +846,11 @@ class ForagingEnv(AECEnv):
             self._step_action_counts[name] = self._step_action_counts.get(name, 0) + 1
 
             # Moving takes extra energy
-            if not p.is_dead and a in [Action.NORTH, Action.SOUTH, Action.EAST, Action.WEST]:
+            if (
+                not p.is_dead
+                and p.energy is not None
+                and a in [Action.NORTH, Action.SOUTH, Action.EAST, Action.WEST]
+            ):
                 p.energy -= self.energy_depletion_rate
 
         loading_players = self._resolve_player_movements(actions)

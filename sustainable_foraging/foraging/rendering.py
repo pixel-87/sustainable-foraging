@@ -16,7 +16,7 @@ if "Apple" in sys.version and "DYLD_FALLBACK_LIBRARY_PATH" in os.environ:
 
 try:
     import pyglet
-except ImportError:
+except ImportError as err:
     raise ImportError(
         """
     Cannot import pyglet.
@@ -24,19 +24,30 @@ except ImportError:
     But if you really just want to install all Gym dependencies and not have to think about it,
     'pip install -e .[all]' or 'pip install gym[all]' will do it.
     """
-    )
+    ) from err
 
 try:
-    from pyglet.gl import *
-except ImportError:
+    from pyglet.gl import (
+        GL_BLEND,
+        GL_LINE_LOOP,
+        GL_LINES,
+        GL_ONE_MINUS_SRC_ALPHA,
+        GL_POLYGON,
+        GL_SRC_ALPHA,
+        glBlendFunc,
+        glClearColor,
+        glColor3ub,
+        glEnable,
+    )
+except ImportError as err:
     raise ImportError(
         """
-    Error occurred while running `from pyglet.gl import *`
+    Error occurred while importing OpenGL bindings from `pyglet.gl`.
     HINT: make sure you have OpenGL install. On Ubuntu, you can run 'apt-get install python-opengl'.
     If you're running on a server, you may need a virtual frame buffer; something like this should work:
     'xvfb-run -s \"-screen 0 1400x900x24\" python <your_script.py>'
     """
-    )
+    ) from err
 
 
 RAD2DEG = 57.29577951308232
@@ -76,7 +87,7 @@ class Viewer:
         self.width = 1 + self.cols * (self.grid_size + 1)
         self.height = 1 + self.rows * (self.grid_size + 1)
         self.window = pyglet.window.Window(width=self.width, height=self.height, display=display)
-        self.window.on_close = self.window_closed_by_user
+        self.window.push_handlers(on_close=self.window_closed_by_user)
         self.isopen = True
 
         glEnable(GL_BLEND)
@@ -199,7 +210,7 @@ class Viewer:
         batch.draw()
         for p in env.players:
             if p.position is not None:
-                self._draw_badge(*p.position, int(p.energy))
+                self._draw_badge(p.position[0], p.position[1], int(p.energy))
 
     def _draw_badge(self, row, col, level):
         resolution = 6

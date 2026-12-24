@@ -1,6 +1,5 @@
 {
   mkShell,
-  callPackage,
   stdenv,
 
   # python tooling
@@ -11,7 +10,7 @@
   ty,
   ruff,
 
-  # graphics 
+  # graphics
   xvfb-run,
   zlib,
   zstd,
@@ -23,7 +22,6 @@
 }:
 
 let
-  defaultPackage = callPackage ./default.nix { };
   virtualenv = pythonSet.mkVirtualEnv "sustainable-foraging-dev-env" workspace.deps.all;
 in
 mkShell {

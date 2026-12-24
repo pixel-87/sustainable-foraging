@@ -38,7 +38,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--algorithm",
         type=str,
-        choices=["ppo", "a2c", "dqn", "mappo", "sac", "vdn", "qmix"],
+        choices=["ppo", "a2c", "dqn", "mappo", "vdn", "qmix"],
         required=True,
         help="Which RL algorithm to use",
     )
