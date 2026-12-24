@@ -76,6 +76,11 @@ def parse_args() -> argparse.Namespace:
         dest="anneal_lr",
         help="Disable LR annealing (CleanRL MAPPO)",
     )
+    parser.add_argument(
+        "--recurrent",
+        action="store_true",
+        help="Use GRU recurrent actor and centralized critic (CleanRL MAPPO)",
+    )
     parser.set_defaults(anneal_lr=True)
 
     # DQN specifics

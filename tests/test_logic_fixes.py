@@ -164,3 +164,56 @@ def test_svo_cli_flag_shapes_agent_rewards_while_preserving_raw_metrics():
         assert metrics["agent_rewards"]["agent_1"] == pytest.approx(0.0)
     finally:
         env.close()
+
+
+def test_recurrent_mappo_agent_hidden_reset_and_ctde_isolation():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("stable_baselines3")
+    run_cleanrl = pytest.importorskip("scripts.core.runners.run_cleanrl")
+
+    torch.manual_seed(0)
+    T, num_envs, n_agents, obs_dim, act_dim = 4, 2, 2, 10, 6
+    batch = num_envs * n_agents
+    state_dim = n_agents * obs_dim
+
+    agent = run_cleanrl.MAPPOAgent(obs_dim, state_dim, n_agents, act_dim, recurrent=True)
+    h0 = agent.init_hidden(batch, torch.device("cpu"))
+
+    obs_seq = torch.randn(T, batch, obs_dim)
+    critic_seq = torch.stack(
+        [run_cleanrl.build_critic_input(obs_seq[t], num_envs, n_agents, obs_dim) for t in range(T)]
+    )
+    dones = torch.zeros(T, batch)
+    dones[2, 0] = 1.0  # episode boundary for slot 0 at t=2
+
+    # Verify sequence unroll matches step-by-step unroll (including done reset)
+    actions_seq, logp_seq, ent_seq, val_seq, final_h_seq = agent.get_action_and_value_recurrent(
+        obs_seq, critic_seq, h0, dones
+    )
+    assert actions_seq.shape == (T, batch)
+    assert logp_seq.shape == (T, batch)
+    assert ent_seq.shape == (T, batch)
+    assert val_seq.shape == (T, batch, 1)
+
+    h_step = (h0[0].clone(), h0[1].clone())
+    step_vals = []
+    step_logps = []
+    for t in range(T):
+        _, lp_t, _, v_t, h_step = agent.get_action_and_value_recurrent(
+            obs_seq[t], critic_seq[t], h_step, dones[t], action=actions_seq[t]
+        )
+        step_logps.append(lp_t)
+        step_vals.append(v_t)
+
+    assert torch.allclose(logp_seq, torch.stack(step_logps), atol=1e-5)
+    assert torch.allclose(val_seq, torch.stack(step_vals), atol=1e-5)
+    assert torch.allclose(final_h_seq[0], h_step[0], atol=1e-5)
+    assert torch.allclose(final_h_seq[1], h_step[1], atol=1e-5)
+
+    # Verify CTDE isolation: changing global critic_in does NOT affect actor logprobs
+    critic_perturbed = critic_seq + 10.0
+    _, logp_perturbed, _, val_perturbed, _ = agent.get_action_and_value_recurrent(
+        obs_seq, critic_perturbed, h0, dones, action=actions_seq
+    )
+    assert torch.allclose(logp_seq, logp_perturbed, atol=1e-6)
+    assert not torch.allclose(val_seq, val_perturbed)

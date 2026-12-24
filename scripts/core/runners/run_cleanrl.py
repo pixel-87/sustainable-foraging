@@ -31,31 +31,103 @@ def layer_init(layer: nn.Module, std: float = np.sqrt(2), bias_const: float = 0.
     return layer
 
 
-class MAPPOAgent(nn.Module):
-    """CTDE MAPPO agent: decentralized actor on local obs, centralized critic on global state."""
+def _init_gru(gru: nn.GRU) -> nn.GRU:
+    for name, param in gru.named_parameters():
+        if "bias" in name:
+            nn.init.constant_(param, 0.0)
+        elif "weight" in name:
+            nn.init.orthogonal_(param, 1.0)
+    return gru
 
-    def __init__(self, obs_dim: int, state_dim: int, n_agents: int, act_dim: int) -> None:
+
+def _unroll_gru(
+    gru: nn.GRU, x_seq: torch.Tensor, h0: torch.Tensor, done_seq: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Unroll a GRU over (T, B, D), zeroing hidden state whenever done_seq[t] == 1."""
+    outputs = []
+    h = h0
+    for x_t, d_t in zip(x_seq, done_seq):
+        h = h * (1.0 - d_t).view(1, -1, 1)
+        out_t, h = gru(x_t.unsqueeze(0), h)
+        outputs.append(out_t)
+    return torch.cat(outputs, dim=0), h
+
+
+class MAPPOAgent(nn.Module):
+    """CTDE MAPPO agent: decentralized actor on local obs, centralized critic on global state.
+
+    When ``recurrent=True``, uses separate single-layer GRUs for the actor and critic
+    so global state never leaks into decentralized execution.
+    """
+
+    def __init__(
+        self,
+        obs_dim: int,
+        state_dim: int,
+        n_agents: int,
+        act_dim: int,
+        *,
+        recurrent: bool = False,
+        hidden_dim: int = 128,
+    ) -> None:
         super().__init__()
         self.obs_dim = obs_dim
         self.state_dim = state_dim
         self.n_agents = n_agents
-        self.critic = nn.Sequential(
-            layer_init(nn.Linear(state_dim + n_agents, 256)),
-            nn.Tanh(),
-            layer_init(nn.Linear(256, 256)),
-            nn.Tanh(),
-            layer_init(nn.Linear(256, 1), std=1.0),
-        )
-        self.actor = nn.Sequential(
-            layer_init(nn.Linear(obs_dim, 256)),
-            nn.Tanh(),
-            layer_init(nn.Linear(256, 256)),
-            nn.Tanh(),
-            layer_init(nn.Linear(256, act_dim), std=0.01),
+        self.recurrent = recurrent
+        self.hidden_dim = hidden_dim
+
+        if recurrent:
+            self.actor_encoder = nn.Sequential(layer_init(nn.Linear(obs_dim, 256)), nn.Tanh())
+            self.actor_gru = _init_gru(nn.GRU(256, hidden_dim))
+            self.actor_head = layer_init(nn.Linear(hidden_dim, act_dim), std=0.01)
+
+            self.critic_encoder = nn.Sequential(
+                layer_init(nn.Linear(state_dim + n_agents, 256)), nn.Tanh()
+            )
+            self.critic_gru = _init_gru(nn.GRU(256, hidden_dim))
+            self.critic_head = layer_init(nn.Linear(hidden_dim, 1), std=1.0)
+        else:
+            self.critic = nn.Sequential(
+                layer_init(nn.Linear(state_dim + n_agents, 256)),
+                nn.Tanh(),
+                layer_init(nn.Linear(256, 256)),
+                nn.Tanh(),
+                layer_init(nn.Linear(256, 1), std=1.0),
+            )
+            self.actor = nn.Sequential(
+                layer_init(nn.Linear(obs_dim, 256)),
+                nn.Tanh(),
+                layer_init(nn.Linear(256, 256)),
+                nn.Tanh(),
+                layer_init(nn.Linear(256, act_dim), std=0.01),
+            )
+
+    def init_hidden(
+        self, batch_size: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return zero-initialized ``(actor_h, critic_h)`` GRU states."""
+        return (
+            torch.zeros(1, batch_size, self.hidden_dim, device=device),
+            torch.zeros(1, batch_size, self.hidden_dim, device=device),
         )
 
     def get_value(self, critic_in: torch.Tensor) -> torch.Tensor:
         return self.critic(critic_in)
+
+    def get_value_recurrent(
+        self, critic_in: torch.Tensor, critic_h: torch.Tensor, done: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        squeeze_time = critic_in.ndim == 2
+        if squeeze_time:
+            critic_in = critic_in.unsqueeze(0)
+            done = done.unsqueeze(0)
+        encoded = self.critic_encoder(critic_in)
+        gru_out, next_h = _unroll_gru(self.critic_gru, encoded, critic_h, done)
+        values = self.critic_head(gru_out)
+        if squeeze_time:
+            values = values.squeeze(0)
+        return values, next_h
 
     def get_action_and_value(
         self,
@@ -68,6 +140,52 @@ class MAPPOAgent(nn.Module):
         if action is None:
             action = probs.sample()
         return action, probs.log_prob(action), probs.entropy(), self.critic(critic_in)
+
+    def get_action_and_value_recurrent(
+        self,
+        obs: torch.Tensor,
+        critic_in: torch.Tensor,
+        states: tuple[torch.Tensor, torch.Tensor],
+        done: torch.Tensor,
+        action: torch.Tensor | None = None,
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        tuple[torch.Tensor, torch.Tensor],
+    ]:
+        squeeze_time = obs.ndim == 2
+        if squeeze_time:
+            obs = obs.unsqueeze(0)
+            critic_in = critic_in.unsqueeze(0)
+            done = done.unsqueeze(0)
+            if action is not None:
+                action = action.unsqueeze(0)
+
+        actor_h, critic_h = states
+        actor_out, next_actor_h = _unroll_gru(
+            self.actor_gru, self.actor_encoder(obs), actor_h, done
+        )
+        critic_out, next_critic_h = _unroll_gru(
+            self.critic_gru, self.critic_encoder(critic_in), critic_h, done
+        )
+
+        logits = self.actor_head(actor_out)
+        probs = Categorical(logits=logits, validate_args=False)
+        if action is None:
+            action = probs.sample()
+        logprob = probs.log_prob(action)
+        entropy = probs.entropy()
+        value = self.critic_head(critic_out)
+
+        if squeeze_time:
+            action = action.squeeze(0)
+            logprob = logprob.squeeze(0)
+            entropy = entropy.squeeze(0)
+            value = value.squeeze(0)
+
+        return action, logprob, entropy, value, (next_actor_h, next_critic_h)
 
 
 class DQNNetwork(nn.Module):
@@ -350,11 +468,44 @@ def run_cleanrl(args: argparse.Namespace, algorithm: str) -> None:
 # ---------------------------------------------------------------------------
 # MAPPO (CTDE: Decentralized Actor + Centralized Global-State Critic)
 # ---------------------------------------------------------------------------
+def _ppo_minibatch_step(
+    args: argparse.Namespace,
+    agent: MAPPOAgent,
+    optimizer: optim.Optimizer,
+    newlogprob: torch.Tensor,
+    oldlogprob: torch.Tensor,
+    entropy: torch.Tensor,
+    newvalue: torch.Tensor,
+    mb_advantages: torch.Tensor,
+    mb_returns: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    logratio = newlogprob - oldlogprob
+    ratio = logratio.exp()
+
+    mb_advantages = (mb_advantages - mb_advantages.mean()) / (mb_advantages.std() + 1e-8)
+
+    pg_loss1 = -mb_advantages * ratio
+    pg_loss2 = -mb_advantages * torch.clamp(ratio, 1 - args.clip_coef, 1 + args.clip_coef)
+    pg_loss = torch.max(pg_loss1, pg_loss2).mean()
+
+    v_loss = 0.5 * ((newvalue.reshape(-1) - mb_returns) ** 2).mean()
+    entropy_loss = entropy.mean()
+    loss = pg_loss - args.ent_coef * entropy_loss + args.vf_coef * v_loss
+
+    optimizer.zero_grad()
+    loss.backward()
+    nn.utils.clip_grad_norm_(agent.parameters(), args.max_grad_norm)
+    optimizer.step()
+    return pg_loss, v_loss, entropy_loss
+
+
 def _run_mappo(args: argparse.Namespace) -> None:
+    recurrent = bool(getattr(args, "recurrent", False))
     ctx = _init_cleanrl_context(
         args,
         "mappo",
         extra_config={
+            "recurrent": recurrent,
             "num_steps": args.num_steps,
             "gae_lambda": args.gae_lambda,
             "num_minibatches": args.num_minibatches,
@@ -370,7 +521,9 @@ def _run_mappo(args: argparse.Namespace) -> None:
     num_updates = max(1, args.timesteps // batch_size)
     critic_dim = ctx.state_dim + ctx.n_agents
 
-    agent = MAPPOAgent(ctx.obs_dim, ctx.state_dim, ctx.n_agents, ctx.act_dim).to(ctx.device)
+    agent = MAPPOAgent(
+        ctx.obs_dim, ctx.state_dim, ctx.n_agents, ctx.act_dim, recurrent=recurrent
+    ).to(ctx.device)
     optimizer = optim.Adam(agent.parameters(), lr=args.lr, eps=1e-5)
 
     obs_buf = torch.zeros((args.num_steps, ctx.num_envs_total, ctx.obs_dim), device=ctx.device)
@@ -390,8 +543,10 @@ def _run_mappo(args: argparse.Namespace) -> None:
     )
     next_critic_in = build_critic_input(next_obs, args.num_envs, ctx.n_agents, ctx.obs_dim)
     next_done = torch.zeros(ctx.num_envs_total, device=ctx.device)
+    next_states = agent.init_hidden(ctx.num_envs_total, ctx.device) if recurrent else None
 
-    print(f"CleanRL MAPPO (CTDE) | {args.timesteps:,} steps | preset={args.preset}")
+    arch = "GRU-CTDE" if recurrent else "CTDE"
+    print(f"CleanRL MAPPO ({arch}) | {args.timesteps:,} steps | preset={args.preset}")
     print(
         f"  obs_dim={ctx.obs_dim}  state_dim={ctx.state_dim}  act_dim={ctx.act_dim}  "
         f"n_agents={ctx.n_agents}  num_envs_total={ctx.num_envs_total}"
@@ -400,6 +555,9 @@ def _run_mappo(args: argparse.Namespace) -> None:
     print(f"  device={ctx.device}\n")
 
     for update in range(1, num_updates + 1):
+        initial_states = (
+            (next_states[0].clone(), next_states[1].clone()) if next_states is not None else None
+        )
         if args.anneal_lr:
             frac = 1.0 - (update - 1.0) / num_updates
             optimizer.param_groups[0]["lr"] = frac * args.lr
@@ -411,7 +569,12 @@ def _run_mappo(args: argparse.Namespace) -> None:
             dones_buf[step] = next_done
 
             with torch.no_grad():
-                action, logprob, _, value = agent.get_action_and_value(next_obs, next_critic_in)
+                if next_states is not None:
+                    action, logprob, _, value, next_states = agent.get_action_and_value_recurrent(
+                        next_obs, next_critic_in, next_states, next_done
+                    )
+                else:
+                    action, logprob, _, value = agent.get_action_and_value(next_obs, next_critic_in)
                 values_buf[step] = value.flatten()
 
             actions_buf[step] = action
@@ -438,7 +601,14 @@ def _run_mappo(args: argparse.Namespace) -> None:
                         term_obs_t, args.num_envs, ctx.n_agents, ctx.obs_dim
                     )
                     with torch.no_grad():
-                        term_values = agent.get_value(term_critic_in).flatten()
+                        if next_states is not None:
+                            zeros_done = torch.zeros(ctx.num_envs_total, device=ctx.device)
+                            term_values, _ = agent.get_value_recurrent(
+                                term_critic_in, next_states[1], zeros_done
+                            )
+                            term_values = term_values.flatten()
+                        else:
+                            term_values = agent.get_value(term_critic_in).flatten()
                     mask_t = torch.as_tensor(has_term, dtype=torch.bool, device=ctx.device)
                     step_rewards = torch.where(
                         mask_t, step_rewards + args.gamma * term_values, step_rewards
@@ -454,7 +624,11 @@ def _run_mappo(args: argparse.Namespace) -> None:
             _record_episode_metrics(infos, global_step, ctx.tracker, ctx.writer)
 
         with torch.no_grad():
-            next_value = agent.get_value(next_critic_in).flatten()
+            if next_states is not None:
+                next_value, _ = agent.get_value_recurrent(next_critic_in, next_states[1], next_done)
+                next_value = next_value.flatten()
+            else:
+                next_value = agent.get_value(next_critic_in).flatten()
             advantages = torch.zeros_like(rewards_buf, device=ctx.device)
             lastgaelam = 0.0
             for t in reversed(range(args.num_steps)):
@@ -470,43 +644,64 @@ def _run_mappo(args: argparse.Namespace) -> None:
                 )
             returns = advantages + values_buf
 
-        b_obs = obs_buf.reshape(-1, ctx.obs_dim)
-        b_critic = critic_buf.reshape(-1, critic_dim)
-        b_logprobs = logprobs_buf.reshape(-1)
-        b_actions = actions_buf.reshape(-1)
-        b_advantages = advantages.reshape(-1)
-        b_returns = returns.reshape(-1)
+        pg_loss = v_loss = entropy_loss = torch.tensor(0.0)
+        if initial_states is not None:
+            # Trajectory-preserving minibatching (CleanRL ppo_atari_lstm pattern)
+            env_inds = np.arange(ctx.num_envs_total)
+            envs_per_batch = max(1, ctx.num_envs_total // args.num_minibatches)
+            for _epoch in range(args.update_epochs):
+                np.random.shuffle(env_inds)
+                for start in range(0, ctx.num_envs_total, envs_per_batch):
+                    mb_envs = env_inds[start : start + envs_per_batch]
+                    mb_states = (
+                        initial_states[0][:, mb_envs],
+                        initial_states[1][:, mb_envs],
+                    )
+                    _, newlogprob, entropy, newvalue, _ = agent.get_action_and_value_recurrent(
+                        obs_buf[:, mb_envs],
+                        critic_buf[:, mb_envs],
+                        mb_states,
+                        dones_buf[:, mb_envs],
+                        actions_buf[:, mb_envs],
+                    )
+                    pg_loss, v_loss, entropy_loss = _ppo_minibatch_step(
+                        args,
+                        agent,
+                        optimizer,
+                        newlogprob.reshape(-1),
+                        logprobs_buf[:, mb_envs].reshape(-1),
+                        entropy.reshape(-1),
+                        newvalue,
+                        advantages[:, mb_envs].reshape(-1),
+                        returns[:, mb_envs].reshape(-1),
+                    )
+        else:
+            b_obs = obs_buf.reshape(-1, ctx.obs_dim)
+            b_critic = critic_buf.reshape(-1, critic_dim)
+            b_logprobs = logprobs_buf.reshape(-1)
+            b_actions = actions_buf.reshape(-1)
+            b_advantages = advantages.reshape(-1)
+            b_returns = returns.reshape(-1)
 
-        b_inds = np.arange(batch_size)
-        for _epoch in range(args.update_epochs):
-            np.random.shuffle(b_inds)
-            for start in range(0, batch_size, minibatch_size):
-                mb_inds = b_inds[start : start + minibatch_size]
-                _, newlogprob, entropy, newvalue = agent.get_action_and_value(
-                    b_obs[mb_inds], b_critic[mb_inds], b_actions[mb_inds]
-                )
-                logratio = newlogprob - b_logprobs[mb_inds]
-                ratio = logratio.exp()
-
-                mb_advantages = b_advantages[mb_inds]
-                mb_advantages = (mb_advantages - mb_advantages.mean()) / (
-                    mb_advantages.std() + 1e-8
-                )
-
-                pg_loss1 = -mb_advantages * ratio
-                pg_loss2 = -mb_advantages * torch.clamp(
-                    ratio, 1 - args.clip_coef, 1 + args.clip_coef
-                )
-                pg_loss = torch.max(pg_loss1, pg_loss2).mean()
-
-                v_loss = 0.5 * ((newvalue.view(-1) - b_returns[mb_inds]) ** 2).mean()
-                entropy_loss = entropy.mean()
-                loss = pg_loss - args.ent_coef * entropy_loss + args.vf_coef * v_loss
-
-                optimizer.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(agent.parameters(), args.max_grad_norm)
-                optimizer.step()
+            b_inds = np.arange(batch_size)
+            for _epoch in range(args.update_epochs):
+                np.random.shuffle(b_inds)
+                for start in range(0, batch_size, minibatch_size):
+                    mb_inds = b_inds[start : start + minibatch_size]
+                    _, newlogprob, entropy, newvalue = agent.get_action_and_value(
+                        b_obs[mb_inds], b_critic[mb_inds], b_actions[mb_inds]
+                    )
+                    pg_loss, v_loss, entropy_loss = _ppo_minibatch_step(
+                        args,
+                        agent,
+                        optimizer,
+                        newlogprob,
+                        b_logprobs[mb_inds],
+                        entropy,
+                        newvalue,
+                        b_advantages[mb_inds],
+                        b_returns[mb_inds],
+                    )
 
         ctx.writer.add_scalar("charts/learning_rate", optimizer.param_groups[0]["lr"], global_step)
         ctx.writer.add_scalar("losses/value_loss", v_loss.item(), global_step)
