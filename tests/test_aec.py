@@ -729,5 +729,29 @@ def test_svo_wrapper_api_and_reward_angles():
         SocialValueOrientationWrapper(ForagingEnv(players=2), svo_angle_deg=float("nan"))
 
 
+def test_fair_4p_preset_and_food_level_info():
+    """fair_4p scales knife-edge fair preset to 4 agents and exposes continuous food_level."""
+    from sustainable_foraging.foraging.sustainable_benchmark import get_preset
+
+    cfg = get_preset("fair_4p")
+    assert cfg["players"] == 4
+    assert cfg["max_num_food"] == 4
+    assert cfg["food_regeneration_rate"] == pytest.approx(1.6)
+
+    env = ForagingEnv(**cfg)
+    api_test(env, num_cycles=20, verbose_progress=False)
+
+    for seed in range(20):
+        env.reset(seed=seed)
+        assert int(np.count_nonzero(env.field)) == 4
+
+    env.reset(seed=0)
+    for _ in range(4):
+        env.step(Action.NONE.value)
+    assert "food_level" in env.infos["player_0"]
+    assert env.infos["player_0"]["food_level"] == pytest.approx(4.0)
+    env.close()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

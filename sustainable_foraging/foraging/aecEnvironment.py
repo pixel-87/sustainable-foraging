@@ -567,6 +567,7 @@ class ForagingEnv(AECEnv):
             "failed_loads": self._step_failed_loads,
             "collisions": self._step_collisions,
             "food_remaining": int(np.count_nonzero(self.field)),
+            "food_level": float(self._food_level),
             "food_total": self.max_num_food,
             "action_counts": dict(self._step_action_counts),
             "per_agent_rewards": [p.reward for p in self.players],

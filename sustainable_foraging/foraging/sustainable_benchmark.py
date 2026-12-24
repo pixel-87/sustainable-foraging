@@ -125,6 +125,19 @@ _FAIR_PARAMS: dict[str, Any] = {
     "grid_observation": False,
 }
 
+_FAIR_4P_PARAMS: dict[str, Any] = {
+    "players": 4,
+    "max_energy": 100,
+    "food_energy_value": 10,
+    "energy_depletion_rate": 1,
+    "num_food_zones": 4,
+    "field_size": (10, 10),
+    "max_num_food": 4,
+    "sight": 10,
+    "max_episode_steps": 500,
+    "grid_observation": False,
+}
+
 _HARD_PARAMS: dict[str, Any] = {
     "players": 2,
     "max_energy": 80,
@@ -139,7 +152,12 @@ _HARD_PARAMS: dict[str, Any] = {
 }
 
 # Compute alpha_critical for each preset
-for _params, _c in [(_EASY_PARAMS, 1.0), (_FAIR_PARAMS, 1.5), (_HARD_PARAMS, 2.0)]:
+for _params, _c in [
+    (_EASY_PARAMS, 1.0),
+    (_FAIR_PARAMS, 1.5),
+    (_FAIR_4P_PARAMS, 1.5),
+    (_HARD_PARAMS, 2.0),
+]:
     _params["food_regeneration_rate"] = round(
         compute_critical_alpha(
             players=_params["players"],
@@ -154,6 +172,7 @@ for _params, _c in [(_EASY_PARAMS, 1.0), (_FAIR_PARAMS, 1.5), (_HARD_PARAMS, 2.0
 SUSTAINABLE_PRESETS: dict[str, dict[str, Any]] = {
     "easy": _EASY_PARAMS,
     "fair": _FAIR_PARAMS,
+    "fair_4p": _FAIR_4P_PARAMS,
     "hard": _HARD_PARAMS,
 }
 
