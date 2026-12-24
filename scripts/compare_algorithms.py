@@ -1,23 +1,117 @@
 #!/usr/bin/env python3
+"""Compare MARL benchmark runs using IQM + 95% bootstrap CIs and generate paper figures.
+
+Outputs (written to ``--out-dir``, default ``logs``):
+  1. ``summary_table.txt``   : Plain-text Markdown summary table (IQM [95% CI] per preset & algorithm)
+  2. ``training_curves.png`` : Episode Length & Food Remaining curves for N=2 (fair) and N=4 (fair_4p)
+  3. ``food_trajectory.png`` : In-episode continuous food stock r_t (t=0..500) collapse vs. equilibrium
+"""
+
+from __future__ import annotations
+
 import argparse
 import csv
 import json
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Any, Callable
 
+import matplotlib
+import numpy as np
+from sustainable_foraging.foraging import AECForagingEnv
+from sustainable_foraging.foraging.aecEnvironment import Action
+from sustainable_foraging.foraging.sustainable_benchmark import (
+    get_preset,
+    get_seeds,
+    list_presets,
+)
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
-import numpy as np
+
+# ---------------------------------------------------------------------------
+# Statistics: Exact continuous IQM (rliable definition) & Bootstrap 95% CI
+# ---------------------------------------------------------------------------
 
 
-def load_run(run_dir: Path):
+def interquartile_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
+    """Compute exact continuous Interquartile Mean (middle 50%) along ``axis``."""
+    arr = np.moveaxis(np.asarray(values, dtype=float), axis, 0)
+    n = arr.shape[0]
+    if n == 0:
+        return np.full(arr.shape[1:], np.nan, dtype=float)
+    if n <= 2:
+        return np.mean(arr, axis=0)
+
+    sorted_arr = np.sort(arr, axis=0)
+    lo, hi = 0.25 * n, 0.75 * n
+    idx = np.arange(n, dtype=float)
+    weights = np.clip(np.minimum(idx + 1.0, hi) - np.maximum(idx, lo), 0.0, 1.0)
+    weights /= weights.sum()
+    return np.tensordot(weights, sorted_arr, axes=([0], [0]))
+
+
+def bootstrap_iqm_ci(
+    values: np.ndarray,
+    *,
+    n_bootstrap: int = 2000,
+    ci: float = 0.95,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(iqm, ci_low, ci_high)`` along axis 0 via percentile bootstrap."""
+    arr = np.asarray(values, dtype=float)
+    point = interquartile_mean(arr, axis=0)
+    n = arr.shape[0]
+    if n <= 1:
+        return point, np.array(point, copy=True), np.array(point, copy=True)
+
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(n_bootstrap, n))
+    boot_iqm = interquartile_mean(arr[idx], axis=1)
+    alpha = (1.0 - ci) / 2.0
+    low = np.quantile(boot_iqm, alpha, axis=0)
+    high = np.quantile(boot_iqm, 1.0 - alpha, axis=0)
+    return point, low, high
+
+
+# ---------------------------------------------------------------------------
+# Run Loading & Variant-Aware Labeling
+# ---------------------------------------------------------------------------
+
+
+def format_run_label(config: dict[str, Any], fallback_name: str) -> str:
+    """Build a human-readable label that distinguishes SVO, PAA, and GRU variants."""
+    lib = str(config.get("library", "")).upper()
+    algo = str(config.get("algorithm", "")).upper()
+    if lib and algo:
+        base = f"{lib}/{algo}"
+    elif algo:
+        base = algo
+    else:
+        base = fallback_name.split("_")[0].upper()
+
+    tags: list[str] = []
+    beta = config.get("adalign_beta")
+    if beta is not None and float(beta) != 0.0:
+        tags.append(f"PAA({float(beta):g})")
+    if config.get("recurrent"):
+        tags.append("GRU")
+    svo = config.get("svo_angle")
+    if svo is not None and float(svo) != 0.0:
+        tags.append(f"SVO({float(svo):g}deg)")
+
+    return "+".join([base, *tags])
+
+
+def load_run(run_dir: Path) -> dict[str, Any] | None:
     csv_path = run_dir / "metrics.csv"
     cfg_path = run_dir / "config.json"
     if not csv_path.exists():
         return None
 
-    config = {}
+    config: dict[str, Any] = {}
     if cfg_path.exists():
         with open(cfg_path) as f:
             config = json.load(f)
@@ -34,276 +128,541 @@ def load_run(run_dir: Path):
     if not ts:
         return None
 
-    ts = np.array(ts)
-    rew = np.array(rew)
-    food = np.array(food)
-    leng = np.array(leng, dtype=float)
-    rem = np.array(rem)
-
-    # Label logic
-    lib = config.get("library", "")
-    algo = config.get("algorithm", "")
-    if lib and algo:
-        label = f"{lib.upper()}/{algo.upper()}"
-    elif algo:
-        label = algo.upper()
-    else:
-        label = run_dir.name.split("_")[0].upper()
-
-    eff = leng / np.maximum(food, 1.0)
+    env_cfg = config.get("environment", {})
+    preset = str(config.get("preset", "unknown"))
+    players = int(env_cfg.get("players", 2))
+    max_num_food = float(env_cfg.get("max_num_food", players))
 
     return {
         "run_dir": run_dir,
-        "label": label,
-        "ts": ts,
-        "reward": rew,
-        "length": leng,
-        "sustainability": rem,
-        "restraint": eff,
+        "config": config,
+        "preset": preset,
+        "players": players,
+        "max_num_food": max_num_food,
+        "label": format_run_label(config, run_dir.name),
+        "ts": np.asarray(ts, dtype=float),
+        "reward": np.asarray(rew, dtype=float),
+        "length": np.asarray(leng, dtype=float),
+        "sustainability": np.asarray(rem, dtype=float),
+        "foods_collected": np.asarray(food, dtype=float),
     }
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("run_dirs", nargs="*", default=[])
-    args = ap.parse_args()
+def _final_window_mean(arr: np.ndarray, frac: float = 0.1) -> float:
+    tail = max(1, int(len(arr) * frac))
+    return float(np.mean(arr[-tail:]))
 
-    dirs = [Path(d) for d in args.run_dirs]
-    if not dirs:
-        dirs = sorted(d for d in Path("logs").glob("*_pomdp_seed*") if (d / "metrics.csv").exists())
 
-    runs = [r for d in dirs if (r := load_run(d)) is not None]
-    if not runs:
-        print("No valid run data found.")
-        sys.exit(1)
+def _smooth_series(values: np.ndarray, window: int = 5) -> np.ndarray:
+    if len(values) < window or window <= 1:
+        return values
+    pad = window // 2
+    padded = np.pad(values, (pad, pad), mode="edge")
+    out = np.convolve(padded, np.ones(window) / window, mode="valid")
+    return out[: len(values)]
 
-    # Group by label
-    groups = defaultdict(list)
+
+# ---------------------------------------------------------------------------
+# Summary Table (Plain-Text Markdown)
+# ---------------------------------------------------------------------------
+
+
+def build_summary_table(
+    runs: list[dict[str, Any]],
+    *,
+    n_bootstrap: int = 2000,
+    seed: int = 0,
+) -> str:
+    """Build a plain-text Markdown summary table grouped by preset (IQM + 95% bootstrap CI)."""
+    by_preset: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    preset_players: dict[str, int] = {}
     for r in runs:
-        groups[r["label"]].append(r)
+        by_preset[r["preset"]][r["label"]].append(r)
+        preset_players[r["preset"]] = r["players"]
 
-    max_global_ts = max(max(r["ts"]) for r in runs)
-
-    # Prepare plots
-    plt.style.use("seaborn-v0_8-whitegrid")
-    colors = plt.get_cmap("tab10").colors
-
-    fig_all, axes = plt.subplots(1, 3, figsize=(20, 7))
-    fig_len, ax_len = plt.subplots(figsize=(10, 6))
-    fig_sus, ax_sus = plt.subplots(figsize=(10, 6))
-    fig_rew, ax_rew = plt.subplots(figsize=(10, 6))
-
-    metric_specs = [
-        ("length", "Episode Length", "Steps", axes[0], ax_len),
-        ("sustainability", "Sustainability", "Food Remaining", axes[1], ax_sus),
-        ("reward", "Episodic Reward", "Reward Total", axes[2], ax_rew),
+    preset_order = sorted(by_preset.keys(), key=lambda p: (preset_players.get(p, 99), p))
+    lines: list[str] = [
+        "# Sustainable Foraging Benchmark Summary (IQM [95% Bootstrap CI])",
+        "",
     ]
 
-    def format_axes(ax, title, ylabel):
-        ax.set_title(title, fontweight="bold", fontsize=14)
-        ax.set_ylabel(ylabel, fontsize=12)
-        ax.set_xlabel("Timesteps", fontsize=12)
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, pos: f"{x / 1e6:g}M"))
-        ax.grid(True, alpha=0.3)
+    for preset in preset_order:
+        n_agents = preset_players[preset]
+        lines.append(f"## Preset: {preset} (N={n_agents})")
+        lines.append("")
+        lines.append("| Algorithm | Seeds | Episode Length | Food Remaining | Episodic Reward |")
+        lines.append("| :--- | :---: | :---: | :---: | :---: |")
 
-    for _m_key, m_title, m_ylabel, ax_sub, ax_ind in metric_specs:
-        format_axes(ax_sub, m_title, m_ylabel)
-        format_axes(ax_ind, m_title, m_ylabel)
+        rows: list[tuple[float, str]] = []
+        for label, group_runs in sorted(by_preset[preset].items()):
+            len_vals = np.array([_final_window_mean(r["length"]) for r in group_runs])
+            sus_vals = np.array([_final_window_mean(r["sustainability"]) for r in group_runs])
+            rew_vals = np.array([_final_window_mean(r["reward"]) for r in group_runs])
 
-    # To store final stats for leaderboard
-    leaderboard_data = []
+            len_iqm, len_lo, len_hi = bootstrap_iqm_ci(len_vals, n_bootstrap=n_bootstrap, seed=seed)
+            sus_iqm, sus_lo, sus_hi = bootstrap_iqm_ci(sus_vals, n_bootstrap=n_bootstrap, seed=seed)
+            rew_iqm, rew_lo, rew_hi = bootstrap_iqm_ci(rew_vals, n_bootstrap=n_bootstrap, seed=seed)
 
-    # Sort groups alphabetically for consistent colors
+            row_str = (
+                f"| {label} | {len(group_runs)} | "
+                f"{float(len_iqm):.2f} [{float(len_lo):.2f}, {float(len_hi):.2f}] | "
+                f"{float(sus_iqm):.2f} [{float(sus_lo):.2f}, {float(sus_hi):.2f}] | "
+                f"{float(rew_iqm):.2f} [{float(rew_lo):.2f}, {float(rew_hi):.2f}] |"
+            )
+            rows.append((float(len_iqm), row_str))
+
+        rows.sort(key=lambda item: item[0], reverse=True)
+        lines.extend(row for _, row in rows)
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Figure 1: Training Curves (Episode Length & Food Remaining for N=2 & N=4)
+# ---------------------------------------------------------------------------
+
+
+def plot_training_curves(
+    runs: list[dict[str, Any]],
+    out_path: Path,
+    *,
+    n_bins: int = 50,
+    n_bootstrap: int = 2000,
+    max_timesteps: int | None = None,
+    seed: int = 0,
+) -> Path:
+    """Plot Episode Length & Food Remaining IQM curves with 95% bootstrap CIs per preset."""
+    by_preset: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    preset_meta: dict[str, tuple[int, float]] = {}
+    all_labels: set[str] = set()
+
+    for r in runs:
+        by_preset[r["preset"]][r["label"]].append(r)
+        preset_meta[r["preset"]] = (r["players"], r["max_num_food"])
+        all_labels.add(r["label"])
+
+    presets = sorted(by_preset.keys(), key=lambda p: (preset_meta[p][0], p))
+    sorted_labels = sorted(all_labels)
+
+    plt.style.use("seaborn-v0_8-whitegrid")
+    palette = plt.get_cmap("tab10").colors
     markers = ["o", "s", "^", "D", "v", "p", "X", "*", "+"]
-    for idx, (label, group_runs) in enumerate(sorted(groups.items())):
-        color = colors[idx % len(colors)]
-        marker = markers[idx % len(markers)]
+    style_map = {
+        label: (palette[i % len(palette)], markers[i % len(markers)])
+        for i, label in enumerate(sorted_labels)
+    }
 
-        # Find max ts for this specific algorithm
-        algo_max_ts = max(max(r["ts"]) for r in group_runs)
+    n_rows = len(presets)
+    fig, axes = plt.subplots(n_rows, 2, figsize=(13, 4.5 * n_rows), squeeze=False)
+    metric_cols = [
+        ("length", "Episode Length", "Steps"),
+        ("sustainability", "Food Remaining", "Food Units"),
+    ]
 
-        # Interpolate onto shared evenly spaced x-axis for this algorithm's duration
-        algo_x = np.linspace(0, algo_max_ts, 1000)
+    for row_idx, preset in enumerate(presets):
+        n_agents, carrying_cap = preset_meta[preset]
+        groups = by_preset[preset]
 
-        final_stats = {"label": label}
+        for col_idx, (metric_key, title, ylabel) in enumerate(metric_cols):
+            ax = axes[row_idx, col_idx]
+            ax.set_title(f"{title} — {preset} (N={n_agents})", fontweight="bold", fontsize=12)
+            ax.set_ylabel(ylabel, fontsize=11)
+            ax.set_xlabel("Timesteps", fontsize=11)
+            ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _pos: f"{x / 1e6:g}M"))
+            ax.grid(True, alpha=0.3)
 
-        for m_key, _m_title, _m_ylabel, ax_sub, ax_ind in metric_specs:
-            interp_lines = []
-            for r in group_runs:
-                interp_y = np.interp(algo_x, r["ts"], r[m_key])
-                interp_lines.append(interp_y)
+            for label in sorted_labels:
+                if label not in groups:
+                    continue
+                group_runs = groups[label]
+                color, marker = style_map[label]
+                algo_max_ts = max(float(np.max(r["ts"])) for r in group_runs)
+                grid_x = np.linspace(0.0, algo_max_ts, n_bins)
 
-            mean_y = np.mean(interp_lines, axis=0)
-            std_y = np.std(interp_lines, axis=0)
+                curves = np.stack(
+                    [np.interp(grid_x, r["ts"], r[metric_key]) for r in group_runs], axis=0
+                )
+                iqm, lo, hi = bootstrap_iqm_ci(curves, n_bootstrap=n_bootstrap, seed=seed)
+                iqm_s = _smooth_series(iqm, window=3)
+                lo_s = _smooth_series(lo, window=3)
+                hi_s = _smooth_series(hi, window=3)
 
-            # Use Standard Error of the Mean (SEM) to make bands tighter
-            n_runs = len(group_runs)
-            err_y = std_y / np.sqrt(n_runs) if n_runs > 0 else np.zeros_like(std_y)
-
-            # Smooth the mean and std slightly for visual clarity (window=25 out of 1000)
-            def smooth(v, w=25):
-                pad = w // 2
-                pv = np.pad(v, (pad, pad), mode="edge")
-                # np.convolve extends length by w-1, so we slice to match original length
-                res = np.convolve(pv, np.ones(w) / w, mode="valid")
-                # handle off-by-one caused by even/odd padding lengths
-                if len(res) > len(v):
-                    res = res[: len(v)]
-                elif len(res) < len(v):
-                    res = np.pad(res, (0, len(v) - len(res)), mode="edge")
-                return res
-
-            mean_smooth = smooth(mean_y)
-            err_smooth = smooth(err_y)
-
-            # Bin the data into 50 discrete points to average out spikes
-            n_bins = 50
-            algo_x_binned = algo_x.reshape(n_bins, -1).mean(axis=1)
-            mean_binned = mean_smooth.reshape(n_bins, -1).mean(axis=1)
-            err_binned = err_smooth.reshape(n_bins, -1).mean(axis=1)
-
-            # Plot on both sub and ind
-            is_baseline = "BASELINE" in label.upper()
-            line_style = "--" if is_baseline else "-"
-            line_marker = None if is_baseline else marker
-            line_alpha = 0.5 if is_baseline else 1.0
-
-            for ax in [ax_sub, ax_ind]:
                 ax.plot(
-                    algo_x_binned,
-                    mean_binned,
+                    grid_x,
+                    iqm_s,
                     color=color,
                     label=label,
-                    lw=2 if is_baseline else 1.5,
-                    ls=line_style,
-                    marker=line_marker,
+                    lw=1.8,
+                    marker=marker,
+                    markevery=max(1, n_bins // 10),
                     markersize=4,
-                    alpha=line_alpha,
                 )
+                ax.fill_between(grid_x, lo_s, hi_s, color=color, alpha=0.18)
 
-                # Only shade the standard error if it's not a baseline (baselines are flat averages here anyway)
-                if not is_baseline:
-                    fill_alpha = 0.15 if ax == ax_sub else 0.25
-                    ax.fill_between(
-                        algo_x_binned,
-                        mean_binned - err_binned,
-                        mean_binned + err_binned,
-                        color=color,
-                        alpha=fill_alpha,
-                    )
+            if metric_key == "sustainability":
+                ax.axhline(
+                    carrying_cap / 2.0,
+                    color="black",
+                    ls=":",
+                    lw=1.2,
+                    alpha=0.7,
+                    label="MSY (K/2)" if row_idx == 0 else None,
+                )
+            if max_timesteps is not None:
+                ax.set_xlim(0, max_timesteps)
 
-                # Extension dashed line
-                if algo_max_ts < max_global_ts:
-                    ax.plot(
-                        [algo_max_ts, max_global_ts],
-                        [mean_binned[-1], mean_binned[-1]],
-                        color=color,
-                        ls="--",
-                        lw=1.5,
-                        alpha=0.4,
-                    )
+    # Deduplicated shared legend across all panels
+    handles_by_label: dict[str, Any] = {}
+    for ax_row in axes:
+        for ax in ax_row:
+            for handle, label in zip(*ax.get_legend_handles_labels()):
+                handles_by_label.setdefault(label, handle)
 
-            final_stats[m_key] = (mean_binned[-1], err_binned[-1])
-
-        leaderboard_data.append(final_stats)
-
-    # Add legends and layout
-    handles, labels = axes[0].get_legend_handles_labels()
-    fig_all.legend(
-        handles, labels, loc="lower center", ncol=len(groups), bbox_to_anchor=(0.5, 0.02)
+    fig.legend(
+        list(handles_by_label.values()),
+        list(handles_by_label.keys()),
+        loc="lower center",
+        ncol=min(4, max(1, len(handles_by_label))),
+        bbox_to_anchor=(0.5, 0.01),
+        frameon=True,
     )
+    fig.tight_layout(rect=(0.0, 0.08, 1.0, 1.0))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return out_path
 
-    for _m_key, _m_title, _m_ylabel, _ax_sub, ax_ind in metric_specs:
-        ax_ind.legend(loc="best")
 
-    fig_all.tight_layout(rect=[0, 0.08, 1, 1])
-    fig_len.tight_layout()
-    fig_sus.tight_layout()
-    fig_rew.tight_layout()
+# ---------------------------------------------------------------------------
+# Figure 2: In-Episode Food Stock Trajectory r_t (t = 0..500)
+# ---------------------------------------------------------------------------
 
-    out = Path("logs")
 
-    # Save the uncropped versions for the appendix
-    fig_all.savefig(out / "comparison_all_appendix.png", dpi=200)
-    fig_len.savefig(out / "comparison_length_appendix.png", dpi=200)
-    fig_sus.savefig(out / "comparison_sustainability_appendix.png", dpi=200)
-    fig_rew.savefig(out / "comparison_reward_appendix.png", dpi=200)
+def _greedy_action(env: AECForagingEnv, agent_idx: int) -> int:
+    """Deterministic greedy heuristic: load adjacent food or step toward nearest food."""
+    player = env.players[agent_idx]
+    if player.position is None:
+        return Action.NONE.value
+    r, c = player.position
+    if env.adjacent_food(r, c) > 0:
+        return Action.LOAD.value
 
-    # Crop the x-axis to 2M for the main figures
-    for _m_key, _m_title, _m_ylabel, ax_sub, ax_ind in metric_specs:
-        ax_sub.set_xlim(0, 2_000_000)
-        ax_ind.set_xlim(0, 2_000_000)
+    food_coords = list(zip(*np.nonzero(env.field)))
+    if not food_coords:
+        return Action.NONE.value
 
-    fig_all.savefig(out / "comparison_all.png", dpi=200)
-    fig_len.savefig(out / "comparison_length.png", dpi=200)
-    fig_sus.savefig(out / "comparison_sustainability.png", dpi=200)
-    fig_rew.savefig(out / "comparison_reward.png", dpi=200)
+    target_r, target_c = min(food_coords, key=lambda pos: abs(pos[0] - r) + abs(pos[1] - c))
+    candidates: list[Action] = []
+    if target_r < r:
+        candidates.append(Action.NORTH)
+    elif target_r > r:
+        candidates.append(Action.SOUTH)
+    if target_c < c:
+        candidates.append(Action.WEST)
+    elif target_c > c:
+        candidates.append(Action.EAST)
 
-    # Leaderboard
-    leaderboard_data.sort(key=lambda x: x["length"][0], reverse=True)
+    valid = env._valid_actions.get(player, [])
+    for act in candidates:
+        if act in valid:
+            return act.value
+    return Action.NONE.value
 
-    print("\n### Final Algorithm Benchmark Leaderboard\n")
-    print(
-        "| Algorithm | Episode Length (Mean ± SEM) | Sustainability (Mean ± SEM) | Episodic Reward (Mean ± SEM) |"
-    )
-    print("| :--- | :--- | :--- | :--- |")
-    for row in leaderboard_data:
-        len_m, len_s = row["length"]
-        sus_m, sus_s = row["sustainability"]
-        rew_m, rew_s = row["reward"]
-        print(
-            f"| **{row['label']}** | {len_m:.2f} ± {len_s:.2f} | {sus_m:.2f} ± {sus_s:.2f} | {rew_m:.2f} ± {rew_s:.2f} |"
-        )
-    print(
-        "\nSaved graphs to logs/comparison_all.png, logs/comparison_length.png, logs/comparison_sustainability.png, logs/comparison_reward.png\n"
-    )
 
-    # Export to CSV and LaTeX for dissertation
-    with open(out / "dissertation_table.csv", "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(
-            [
-                "Algorithm",
-                "Episode Length (Mean)",
-                "Episode Length (SEM)",
-                "Sustainability (Mean)",
-                "Sustainability (SEM)",
-                "Episodic Reward (Mean)",
-                "Episodic Reward (SEM)",
-            ]
-        )
-        for row in leaderboard_data:
-            writer.writerow(
-                [
-                    row["label"],
-                    f"{row['length'][0]:.2f}",
-                    f"{row['length'][1]:.2f}",
-                    f"{row['sustainability'][0]:.2f}",
-                    f"{row['sustainability'][1]:.2f}",
-                    f"{row['reward'][0]:.2f}",
-                    f"{row['reward'][1]:.2f}",
-                ]
+def _load_checkpoint_policy(
+    run_dir: Path, config: dict[str, Any]
+) -> Callable[[AECForagingEnv, list[np.ndarray]], list[int]] | None:
+    """Load a deterministic rollout policy from a CleanRL or SB3 checkpoint directory."""
+    lib = str(config.get("library", "")).upper()
+    algo = str(config.get("algorithm", "")).upper()
+
+    if lib == "SB3" and (run_dir / "model.zip").exists():
+        from stable_baselines3 import A2C, PPO
+
+        cls = PPO if algo == "PPO" else A2C
+        model = cls.load(str(run_dir / "model.zip"), device="cpu")
+
+        def _sb3_policy(_env: AECForagingEnv, obs_list: list[np.ndarray]) -> list[int]:
+            actions, _ = model.predict(np.asarray(obs_list), deterministic=True)
+            return [int(a) for a in np.asarray(actions).reshape(-1)]
+
+        return _sb3_policy
+
+    if lib == "CLEANRL" and (run_dir / "model.pt").exists():
+        import torch
+
+        from scripts.core.runners.run_cleanrl import DQNNetwork, MAPPOAgent
+
+        state_dict = torch.load(run_dir / "model.pt", map_location="cpu", weights_only=True)
+        env_cfg = config.get("environment", {})
+        tmp_env = AECForagingEnv(**env_cfg)
+        obs_dim = int(np.prod(tmp_env.observation_space("player_0").shape))
+        act_dim = int(tmp_env.action_space("player_0").n)
+        n_agents = len(tmp_env.possible_agents)
+        tmp_env.close()
+
+        if algo in ("VDN", "QMIX", "DQN"):
+            q_net = DQNNetwork(obs_dim, act_dim)
+            q_weights = (
+                state_dict["q_net"]
+                if isinstance(state_dict, dict) and "q_net" in state_dict
+                else state_dict
             )
+            q_net.load_state_dict(q_weights)
+            q_net.eval()
 
-    with open(out / "dissertation_table.typ", "w") as f:
-        f.write("#figure(\n")
-        f.write("  table(\n")
-        f.write("    columns: 4,\n")
-        f.write("    align: (left, center, center, center),\n")
-        f.write("    [*Algorithm*], [*Episode Length*], [*Sustainability*], [*Episodic Reward*],\n")
-        for row in leaderboard_data:
-            label = row["label"].replace("_", "\\_")
-            len_str = f"{row['length'][0]:.2f} \\pm {row['length'][1]:.2f}"
-            sus_str = f"{row['sustainability'][0]:.2f} \\pm {row['sustainability'][1]:.2f}"
-            rew_str = f"{row['reward'][0]:.2f} \\pm {row['reward'][1]:.2f}"
-            f.write(f"    [{label}], [${len_str}$], [${sus_str}$], [${rew_str}$],\n")
-        f.write("  ),\n")
-        f.write("  caption: [Final benchmark results showing Mean $\\pm$ SEM across all seeds.],\n")
-        f.write(") <tab:benchmark_results>\n")
+            def _q_policy(_env: AECForagingEnv, obs_list: list[np.ndarray]) -> list[int]:
+                with torch.no_grad():
+                    x = torch.as_tensor(np.asarray(obs_list), dtype=torch.float32).reshape(
+                        n_agents, obs_dim
+                    )
+                    return [int(a) for a in q_net(x).argmax(dim=1).tolist()]
 
-    print(
-        "Saved dissertation tables to logs/dissertation_table.csv and logs/dissertation_table.typ\n"
+            return _q_policy
+
+        if algo == "MAPPO":
+            recurrent = bool(config.get("recurrent", False))
+            agent = MAPPOAgent(obs_dim, n_agents * obs_dim, n_agents, act_dim, recurrent=recurrent)
+            agent.load_state_dict(state_dict)
+            agent.eval()
+            hidden: dict[str, Any] = {"h": None, "step": -1}
+
+            def _mappo_policy(env: AECForagingEnv, obs_list: list[np.ndarray]) -> list[int]:
+                with torch.no_grad():
+                    x = torch.as_tensor(np.asarray(obs_list), dtype=torch.float32).reshape(
+                        n_agents, obs_dim
+                    )
+                    if recurrent:
+                        if (
+                            env.current_step == 0
+                            or hidden["h"] is None
+                            or env.current_step < hidden["step"]
+                        ):
+                            hidden["h"] = agent.init_hidden(n_agents, torch.device("cpu"))[0]
+                        hidden["step"] = env.current_step
+                        zeros = torch.zeros(1, n_agents)
+                        enc = agent.actor_encoder(x).unsqueeze(0)
+                        from scripts.core.runners.run_cleanrl import _unroll_gru
+
+                        out, hidden["h"] = _unroll_gru(agent.actor_gru, enc, hidden["h"], zeros)
+                        logits = agent.actor_head(out.squeeze(0))
+                    else:
+                        logits = agent.actor(x)
+                    return [int(a) for a in logits.argmax(dim=-1).tolist()]
+
+            return _mappo_policy
+
+    return None
+
+
+def rollout_food_trajectory(
+    env_config: dict[str, Any],
+    policy_fn: Callable[[AECForagingEnv, list[np.ndarray]], list[int]],
+    seeds: tuple[int, ...] | list[int],
+) -> np.ndarray:
+    """Roll out ``policy_fn`` across ``seeds`` and return ``r_t`` matrix of shape ``(n_seeds, T+1)``.
+
+    After an episode terminates early (e.g. starvation), the remaining steps are filled with
+    the final food level (typically 0.0 after collapse) so curves span ``t = 0..max_episode_steps``.
+    """
+    max_steps = int(env_config.get("max_episode_steps", 500))
+    trajectories = np.zeros((len(seeds), max_steps + 1), dtype=float)
+
+    env = AECForagingEnv(**env_config)
+    try:
+        for s_idx, seed in enumerate(seeds):
+            env.reset(seed=int(seed))
+            trajectories[s_idx, 0] = float(env._food_level)
+            last_level = float(env._food_level)
+
+            for step in range(1, max_steps + 1):
+                if not env.agents:
+                    trajectories[s_idx, step:] = last_level
+                    break
+                obs_list = [env.observe(a) for a in env.agents]
+                actions = policy_fn(env, obs_list)
+                for act in actions:
+                    env.step(act)
+
+                info0 = env.infos.get("player_0", {})
+                last_level = float(info0.get("food_level", env._food_level))
+                trajectories[s_idx, step] = last_level
+
+                if any(env.terminations.values()) or any(env.truncations.values()):
+                    trajectories[s_idx, step:] = last_level
+                    break
+    finally:
+        env.close()
+
+    return trajectories
+
+
+def plot_food_trajectories(
+    preset: str,
+    out_path: Path,
+    *,
+    checkpoint_runs: list[dict[str, Any]] | None = None,
+    eval_seeds: tuple[int, ...] | None = None,
+    n_bootstrap: int = 2000,
+    seed: int = 0,
+) -> Path:
+    """Plot in-episode continuous food stock ``r_t`` (t=0..500) showing collapse vs. equilibrium."""
+    env_config = get_preset(preset)
+    seeds = eval_seeds or get_seeds("eval")
+    carrying_cap = float(env_config["max_num_food"])
+    max_steps = int(env_config["max_episode_steps"])
+    t_axis = np.arange(max_steps + 1)
+
+    series: list[tuple[str, np.ndarray, str]] = []
+
+    # Always include greedy baseline (canonical collapse trajectory)
+    greedy_traj = rollout_food_trajectory(
+        env_config,
+        lambda env, _obs: [_greedy_action(env, i) for i in range(len(env.players))],
+        seeds,
     )
+    series.append(("BASELINE/GREEDY", greedy_traj, "--"))
+
+    # Add one representative checkpoint per algorithm label matching the preset
+    seen_labels: set[str] = set()
+    for run in checkpoint_runs or []:
+        if run["preset"] != preset or run["label"] in seen_labels:
+            continue
+        policy = _load_checkpoint_policy(run["run_dir"], run["config"])
+        if policy is None:
+            continue
+        seen_labels.add(run["label"])
+        traj = rollout_food_trajectory(env_config, policy, seeds)
+        series.append((run["label"], traj, "-"))
+
+    plt.style.use("seaborn-v0_8-whitegrid")
+    palette = plt.get_cmap("tab10").colors
+    fig, ax = plt.subplots(figsize=(9.5, 4.8))
+
+    for idx, (label, traj, ls) in enumerate(series):
+        color = "crimson" if label == "BASELINE/GREEDY" else palette[idx % len(palette)]
+        iqm, lo, hi = bootstrap_iqm_ci(traj, n_bootstrap=n_bootstrap, seed=seed)
+        ax.plot(t_axis, iqm, label=label, color=color, ls=ls, lw=2.0)
+        ax.fill_between(t_axis, lo, hi, color=color, alpha=0.16)
+
+    ax.axhline(
+        carrying_cap,
+        color="gray",
+        ls="-.",
+        lw=1.1,
+        alpha=0.7,
+        label=f"Carrying Capacity (K={carrying_cap:g})",
+    )
+    ax.axhline(
+        carrying_cap / 2.0,
+        color="black",
+        ls=":",
+        lw=1.3,
+        alpha=0.85,
+        label=f"Knife-Edge MSY (K/2={carrying_cap / 2.0:g})",
+    )
+    ax.axhline(0.0, color="darkred", ls="-", lw=0.8, alpha=0.4)
+
+    ax.set_title(
+        f"In-Episode Resource Stock Trajectory $r_t$ — {preset} (N={env_config['players']})",
+        fontweight="bold",
+        fontsize=12,
+    )
+    ax.set_xlabel("Episode Timestep $t$", fontsize=11)
+    ax.set_ylabel("Continuous Food Stock $r_t$", fontsize=11)
+    ax.set_xlim(0, max_steps)
+    ax.set_ylim(-0.15, carrying_cap * 1.1)
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="best", frameon=True)
+
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        description="Analyze Sustainable Foraging runs with IQM + 95% CIs."
+    )
+    ap.add_argument(
+        "run_dirs", nargs="*", default=[], help="Run log directories containing metrics.csv"
+    )
+    ap.add_argument(
+        "--out-dir", type=Path, default=Path("logs"), help="Output directory (default: logs)"
+    )
+    ap.add_argument(
+        "--n-bootstrap",
+        type=int,
+        default=2000,
+        help="Bootstrap resamples for 95% CIs (default: 2000)",
+    )
+    ap.add_argument(
+        "--max-timesteps",
+        type=int,
+        default=None,
+        help="Optional x-axis cap for training curves",
+    )
+    ap.add_argument(
+        "--plot-trajectories",
+        action="store_true",
+        help="Also roll out available checkpoints + greedy baseline to plot in-episode r_t trajectories",
+    )
+    ap.add_argument(
+        "--trajectory-preset",
+        choices=list_presets(),
+        default="fair",
+        help="Preset used for in-episode r_t trajectory figure (default: fair)",
+    )
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    out_dir: Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    dirs = [Path(d) for d in args.run_dirs]
+    if not dirs and Path("logs").exists():
+        dirs = sorted(
+            d for d in Path("logs").iterdir() if d.is_dir() and (d / "metrics.csv").exists()
+        )
+
+    runs = [r for d in dirs if (r := load_run(d)) is not None]
+
+    if runs:
+        summary_text = build_summary_table(runs, n_bootstrap=args.n_bootstrap)
+        summary_path = out_dir / "summary_table.txt"
+        summary_path.write_text(summary_text)
+        print(summary_text)
+        print(f"Saved plain-text summary table to: {summary_path}")
+
+        curves_path = plot_training_curves(
+            runs,
+            out_dir / "training_curves.png",
+            n_bootstrap=args.n_bootstrap,
+            max_timesteps=args.max_timesteps,
+        )
+        print(f"Saved training curves figure to  : {curves_path}")
+    elif not args.plot_trajectories:
+        print("No valid run data found. Pass run directories or --plot-trajectories.")
+        sys.exit(1)
+
+    if args.plot_trajectories:
+        traj_path = plot_food_trajectories(
+            args.trajectory_preset,
+            out_dir / f"food_trajectory_{args.trajectory_preset}.png",
+            checkpoint_runs=runs,
+            n_bootstrap=args.n_bootstrap,
+        )
+        print(f"Saved food trajectory figure to  : {traj_path}")
 
 
 if __name__ == "__main__":

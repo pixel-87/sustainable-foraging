@@ -308,3 +308,84 @@ def test_run_benchmark_sweep_and_core_plans():
     assert len(svo_specs) == 10
     paa_specs = [s for s in core_plan if "--adalign-beta" in s.train_args]
     assert len(paa_specs) == 10
+
+
+def test_compare_algorithms_iqm_summary_and_figures(tmp_path):
+    import json
+
+    import numpy as np
+
+    compare = pytest.importorskip("scripts.compare_algorithms")
+
+    # 1. Exact continuous IQM check on 5 values: [1, 2, 10, 20, 100]
+    #    weights = [0, 0.75, 1.0, 0.75, 0] / 2.5 -> (0.75*2 + 10 + 0.75*20) / 2.5 = 26.5 / 2.5 = 10.6
+    vals = np.array([100.0, 1.0, 10.0, 2.0, 20.0])
+    assert float(compare.interquartile_mean(vals)) == pytest.approx(10.6)
+    pt, lo, hi = compare.bootstrap_iqm_ci(vals, n_bootstrap=200, seed=0)
+    assert float(lo) <= float(pt) <= float(hi)
+
+    # 2. Variant-aware label formatting
+    assert (
+        compare.format_run_label(
+            {"library": "CleanRL", "algorithm": "MAPPO", "recurrent": True, "adalign_beta": 1.0},
+            "x",
+        )
+        == "CLEANRL/MAPPO+PAA(1)+GRU"
+    )
+    assert (
+        compare.format_run_label(
+            {"library": "CleanRL", "algorithm": "MAPPO", "svo_angle": 45.0},
+            "x",
+        )
+        == "CLEANRL/MAPPO+SVO(45deg)"
+    )
+
+    # 3. Synthetic 5-seed runs for both fair (N=2) and fair_4p (N=4) -> plain-text table + curves
+    run_dirs = []
+    for preset, players, max_food in (("fair", 2, 2), ("fair_4p", 4, 4)):
+        for algo, extra_cfg, base_len in (
+            ("QMIX", {}, 220.0),
+            ("MAPPO", {"svo_angle": 45.0}, 180.0),
+        ):
+            for seed in (11, 22, 33, 44, 55):
+                rdir = tmp_path / f"{algo}_{preset}_s{seed}"
+                rdir.mkdir()
+                cfg = {
+                    "library": "CleanRL",
+                    "algorithm": algo,
+                    "preset": preset,
+                    "environment": {"players": players, "max_num_food": max_food},
+                    **extra_cfg,
+                }
+                (rdir / "config.json").write_text(json.dumps(cfg))
+                rows = ["episode,timestep,reward_total,length,foods_collected,food_remaining_end"]
+                for ep in range(1, 6):
+                    rows.append(
+                        f"{ep},{ep * 1000},{10.0 + seed * 0.1},{base_len + seed},{ep},{max_food / 2}"
+                    )
+                (rdir / "metrics.csv").write_text("\n".join(rows) + "\n")
+                run_dirs.append(rdir)
+
+    runs = [compare.load_run(d) for d in run_dirs]
+    runs = [r for r in runs if r is not None]
+    assert len(runs) == 20
+
+    summary = compare.build_summary_table(runs, n_bootstrap=200)
+    assert "## Preset: fair (N=2)" in summary
+    assert "## Preset: fair_4p (N=4)" in summary
+    assert "CLEANRL/QMIX" in summary
+    assert "CLEANRL/MAPPO+SVO(45deg)" in summary
+
+    curves_out = compare.plot_training_curves(
+        runs, tmp_path / "training_curves.png", n_bins=10, n_bootstrap=200
+    )
+    assert curves_out.exists() and curves_out.stat().st_size > 0
+
+    # 4. In-episode r_t food stock trajectory figure (greedy baseline on short horizon)
+    traj_out = compare.plot_food_trajectories(
+        "fair",
+        tmp_path / "food_trajectory_fair.png",
+        eval_seeds=(101, 202),
+        n_bootstrap=200,
+    )
+    assert traj_out.exists() and traj_out.stat().st_size > 0
