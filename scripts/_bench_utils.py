@@ -232,4 +232,10 @@ def get_standard_parser(
         action="store_true",
         help="Use 3-channel grid observations instead of flat coordinate vectors",
     )
+    parser.add_argument(
+        "--sight",
+        type=int,
+        default=None,
+        help="Override agent sight radius for partial observability / POMDP (default: preset value)",
+    )
     return parser

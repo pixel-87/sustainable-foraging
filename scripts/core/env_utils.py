@@ -49,6 +49,11 @@ def env_overrides_from_args(args: Any) -> dict[str, Any]:
     overrides: dict[str, Any] = {}
     if getattr(args, "grid_obs", False):
         overrides["grid_observation"] = True
+    sight = getattr(args, "sight", None)
+    if sight is not None:
+        if sight < 1:
+            raise ValueError(f"--sight must be >= 1, got {sight}")
+        overrides["sight"] = sight
     return overrides
 
 

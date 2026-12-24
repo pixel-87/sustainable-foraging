@@ -17,6 +17,33 @@ def test_presets_have_consistent_flat_observations():
         assert preset["grid_observation"] is False
 
 
+def test_sight_cli_flag_and_env_override():
+    bench_utils = pytest.importorskip("scripts._bench_utils")
+    env_utils = pytest.importorskip("scripts.core.env_utils")
+
+    parser = bench_utils.get_standard_parser()
+    args_default = parser.parse_args([])
+    assert args_default.sight is None
+    assert env_utils.env_overrides_from_args(args_default) == {}
+
+    args_pomdp = parser.parse_args(["--sight", "2", "--grid-obs"])
+    overrides = env_utils.env_overrides_from_args(args_pomdp)
+    assert overrides == {"grid_observation": True, "sight": 2}
+
+    env, resolved_cfg = env_utils.make_env(
+        preset="fair", config_overrides=overrides, vectorize_for_cleanrl_sb3=False
+    )
+    try:
+        assert resolved_cfg["sight"] == 2
+        assert env.unwrapped.sight == 2
+        assert env.observation_space("player_0").shape == (3, 5, 5)
+    finally:
+        env.close()
+
+    with pytest.raises(ValueError, match="--sight"):
+        env_utils.env_overrides_from_args(parser.parse_args(["--sight", "0"]))
+
+
 def test_metrics_wrapper_sums_all_agents_and_emits_once():
     log_utils = pytest.importorskip("scripts.core.log_utils")
     ForagingMetricsWrapper = log_utils.ForagingMetricsWrapper
