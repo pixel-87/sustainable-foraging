@@ -24,6 +24,7 @@ pkgs.mkShell {
     uv
     ty
     ruff
+    prek
   ])
   ++ pkgs.lib.optionals isLinux [
     pkgs.xvfb-run
