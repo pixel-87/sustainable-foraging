@@ -81,6 +81,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Use GRU recurrent actor and centralized critic (CleanRL MAPPO)",
     )
+    parser.add_argument(
+        "--adalign-beta",
+        type=float,
+        default=0.0,
+        help="Proximal Advantage Alignment weight beta (0.0 disables AdAlign; CleanRL MAPPO)",
+    )
     parser.set_defaults(anneal_lr=True)
 
     # DQN specifics

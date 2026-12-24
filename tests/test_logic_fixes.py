@@ -217,3 +217,68 @@ def test_recurrent_mappo_agent_hidden_reset_and_ctde_isolation():
     )
     assert torch.allclose(logp_seq, logp_perturbed, atol=1e-6)
     assert not torch.allclose(val_seq, val_perturbed)
+
+
+def test_adalign_paa_exact_values_episode_reset_and_rollout_carry():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("stable_baselines3")
+    run_cleanrl = pytest.importorskip("scripts.core.runners.run_cleanrl")
+
+    gamma = 0.5
+    beta = 2.0
+    # 1 env, 2 agents, 4 timesteps; new episode starts at t=3 (dones[3] = 1)
+    adv = torch.tensor(
+        [
+            [1.0, 2.0],
+            [3.0, -1.0],
+            [0.5, 4.0],
+            [2.0, -3.0],
+        ],
+        dtype=torch.float32,
+    )
+    dones = torch.tensor(
+        [
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [1.0, 1.0],
+        ],
+        dtype=torch.float32,
+    )
+
+    # beta=0 leaves advantages unchanged
+    noop, _ = run_cleanrl.compute_aligned_advantages(adv, dones, gamma, 0.0, num_envs=1, n_agents=2)
+    assert torch.allclose(noop, adv)
+
+    aligned, past_end = run_cleanrl.compute_aligned_advantages(
+        adv, dones, gamma, beta, num_envs=1, n_agents=2
+    )
+
+    # Hand-computed expected values:
+    # t=0: past = [0, 0] -> aligned[0] = [1.0, 2.0]
+    # t=1: past = gamma * [1.0, 2.0] = [0.5, 1.0]; opp = [-1.0, 3.0]
+    #      beta*gamma = 1.0 -> aligned[1] = [3.0 + 0.5*(-1.0), -1.0 + 1.0*3.0] = [2.5, 2.0]
+    # t=2: past = 0.5 * ([0.5, 1.0] + [3.0, -1.0]) = [1.75, 0.0]; opp = [4.0, 0.5]
+    #      aligned[2] = [0.5 + 1.75*4.0, 4.0 + 0.0*0.5] = [7.5, 4.0]
+    # t=3: dones[3]=1 -> past resets to [0, 0] -> aligned[3] = [2.0, -3.0]
+    expected = torch.tensor(
+        [
+            [1.0, 2.0],
+            [2.5, 2.0],
+            [7.5, 4.0],
+            [2.0, -3.0],
+        ],
+        dtype=torch.float32,
+    )
+    assert torch.allclose(aligned, expected, atol=1e-6)
+    # Carried state after t=3 is gamma * adv[3] = [1.0, -1.5]
+    assert torch.allclose(past_end, torch.tensor([[1.0, -1.5]]), atol=1e-6)
+
+    # Verify splitting a rollout in half with carry produces identical aligned advantages
+    aligned_part1, carry = run_cleanrl.compute_aligned_advantages(
+        adv[:2], dones[:2], gamma, beta, num_envs=1, n_agents=2
+    )
+    aligned_part2, _ = run_cleanrl.compute_aligned_advantages(
+        adv[2:], dones[2:], gamma, beta, num_envs=1, n_agents=2, initial_past_adv=carry
+    )
+    assert torch.allclose(torch.cat([aligned_part1, aligned_part2], dim=0), aligned, atol=1e-6)

@@ -468,6 +468,48 @@ def run_cleanrl(args: argparse.Namespace, algorithm: str) -> None:
 # ---------------------------------------------------------------------------
 # MAPPO (CTDE: Decentralized Actor + Centralized Global-State Critic)
 # ---------------------------------------------------------------------------
+def compute_aligned_advantages(
+    advantages: torch.Tensor,
+    dones: torch.Tensor,
+    gamma: float,
+    beta: float,
+    num_envs: int,
+    n_agents: int,
+    initial_past_adv: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute Proximal Advantage Alignment (PAA) actor advantages (Duque et al., ICLR 2025).
+
+    For each agent ``i`` at step ``t``:
+        A*_i(t) = A_i(t) + beta * gamma * (sum_{k < t} gamma^(t - k) A_i(k)) * mean_{j != i} A_j(t)
+
+    The discounted past-advantage accumulator resets whenever ``dones[t] == 1`` and is
+    returned so callers can carry it seamlessly across rollout boundaries.
+    """
+    num_steps = advantages.shape[0]
+    adv_3d = advantages.reshape(num_steps, num_envs, n_agents)
+    dones_3d = dones.reshape(num_steps, num_envs, n_agents)
+
+    if initial_past_adv is None:
+        running_past = torch.zeros(
+            (num_envs, n_agents), device=advantages.device, dtype=advantages.dtype
+        )
+    else:
+        running_past = initial_past_adv.clone()
+
+    if beta == 0.0 or n_agents <= 1:
+        return advantages, running_past
+
+    aligned = torch.empty_like(adv_3d)
+    for t in range(num_steps):
+        running_past = running_past * (1.0 - dones_3d[t])
+        adv_t = adv_3d[t]
+        opp_mean_t = (adv_t.sum(dim=-1, keepdim=True) - adv_t) / (n_agents - 1)
+        aligned[t] = adv_t + (beta * gamma) * running_past * opp_mean_t
+        running_past = gamma * (running_past + adv_t)
+
+    return aligned.reshape_as(advantages), running_past
+
+
 def _ppo_minibatch_step(
     args: argparse.Namespace,
     agent: MAPPOAgent,
@@ -501,11 +543,13 @@ def _ppo_minibatch_step(
 
 def _run_mappo(args: argparse.Namespace) -> None:
     recurrent = bool(getattr(args, "recurrent", False))
+    adalign_beta = float(getattr(args, "adalign_beta", 0.0))
     ctx = _init_cleanrl_context(
         args,
         "mappo",
         extra_config={
             "recurrent": recurrent,
+            "adalign_beta": adalign_beta,
             "num_steps": args.num_steps,
             "gae_lambda": args.gae_lambda,
             "num_minibatches": args.num_minibatches,
@@ -544,8 +588,15 @@ def _run_mappo(args: argparse.Namespace) -> None:
     next_critic_in = build_critic_input(next_obs, args.num_envs, ctx.n_agents, ctx.obs_dim)
     next_done = torch.zeros(ctx.num_envs_total, device=ctx.device)
     next_states = agent.init_hidden(ctx.num_envs_total, ctx.device) if recurrent else None
+    running_past_adv = torch.zeros((args.num_envs, ctx.n_agents), device=ctx.device)
 
-    arch = "GRU-CTDE" if recurrent else "CTDE"
+    arch_parts = []
+    if adalign_beta != 0.0:
+        arch_parts.append(f"PAA(beta={adalign_beta})")
+    if recurrent:
+        arch_parts.append("GRU")
+    arch_parts.append("CTDE")
+    arch = "-".join(arch_parts)
     print(f"CleanRL MAPPO ({arch}) | {args.timesteps:,} steps | preset={args.preset}")
     print(
         f"  obs_dim={ctx.obs_dim}  state_dim={ctx.state_dim}  act_dim={ctx.act_dim}  "
@@ -643,6 +694,16 @@ def _run_mappo(args: argparse.Namespace) -> None:
                     delta + args.gamma * args.gae_lambda * nextnonterminal * lastgaelam
                 )
             returns = advantages + values_buf
+            # Critic trains on unaligned returns; actor uses PAA-aligned advantages when beta != 0
+            actor_advantages, running_past_adv = compute_aligned_advantages(
+                advantages,
+                dones_buf,
+                args.gamma,
+                adalign_beta,
+                args.num_envs,
+                ctx.n_agents,
+                running_past_adv,
+            )
 
         pg_loss = v_loss = entropy_loss = torch.tensor(0.0)
         if initial_states is not None:
@@ -672,7 +733,7 @@ def _run_mappo(args: argparse.Namespace) -> None:
                         logprobs_buf[:, mb_envs].reshape(-1),
                         entropy.reshape(-1),
                         newvalue,
-                        advantages[:, mb_envs].reshape(-1),
+                        actor_advantages[:, mb_envs].reshape(-1),
                         returns[:, mb_envs].reshape(-1),
                     )
         else:
@@ -680,7 +741,7 @@ def _run_mappo(args: argparse.Namespace) -> None:
             b_critic = critic_buf.reshape(-1, critic_dim)
             b_logprobs = logprobs_buf.reshape(-1)
             b_actions = actions_buf.reshape(-1)
-            b_advantages = advantages.reshape(-1)
+            b_advantages = actor_advantages.reshape(-1)
             b_returns = returns.reshape(-1)
 
             b_inds = np.arange(batch_size)
