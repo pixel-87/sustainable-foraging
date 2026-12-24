@@ -219,7 +219,7 @@ def test_recurrent_mappo_agent_hidden_reset_and_ctde_isolation():
     assert not torch.allclose(val_seq, val_perturbed)
 
 
-def test_adalign_paa_exact_values_episode_reset_and_rollout_carry():
+def test_adalign_paa_scale_invariant_episode_reset_and_rollout_carry():
     torch = pytest.importorskip("torch")
     pytest.importorskip("stable_baselines3")
     run_cleanrl = pytest.importorskip("scripts.core.runners.run_cleanrl")
@@ -254,34 +254,43 @@ def test_adalign_paa_exact_values_episode_reset_and_rollout_carry():
         adv, dones, gamma, beta, num_envs=1, n_agents=2
     )
 
-    # Hand-computed expected values:
-    # t=0: past = [0, 0] -> aligned[0] = [1.0, 2.0]
-    # t=1: past = gamma * [1.0, 2.0] = [0.5, 1.0]; opp = [-1.0, 3.0]
-    #      beta*gamma = 1.0 -> aligned[1] = [3.0 + 0.5*(-1.0), -1.0 + 1.0*3.0] = [2.5, 2.0]
-    # t=2: past = 0.5 * ([0.5, 1.0] + [3.0, -1.0]) = [1.75, 0.0]; opp = [4.0, 0.5]
-    #      aligned[2] = [0.5 + 1.75*4.0, 4.0 + 0.0*0.5] = [7.5, 4.0]
-    # t=3: dones[3]=1 -> past resets to [0, 0] -> aligned[3] = [2.0, -3.0]
-    expected = torch.tensor(
-        [
-            [1.0, 2.0],
-            [2.5, 2.0],
-            [7.5, 4.0],
-            [2.0, -3.0],
-        ],
-        dtype=torch.float32,
+    # 1. Scale invariance: multiplying advantages by 100x must produce identical aligned advantages
+    aligned_100x, past_end_100x = run_cleanrl.compute_aligned_advantages(
+        adv * 100.0, dones, gamma, beta, num_envs=1, n_agents=2
     )
-    assert torch.allclose(aligned, expected, atol=1e-6)
-    # Carried state after t=3 is gamma * adv[3] = [1.0, -1.5]
-    assert torch.allclose(past_end, torch.tensor([[1.0, -1.5]]), atol=1e-6)
+    assert torch.allclose(aligned_100x, aligned, atol=1e-5)
+    assert torch.allclose(past_end_100x, past_end, atol=1e-5)
 
-    # Verify splitting a rollout in half with carry produces identical aligned advantages
-    aligned_part1, carry = run_cleanrl.compute_aligned_advantages(
-        adv[:2], dones[:2], gamma, beta, num_envs=1, n_agents=2
+    # 2. At t=0 and t=3 (episode start, dones=1), past advantage is 0 so aligned == norm_adv
+    norm_adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
+    assert torch.allclose(aligned[0], norm_adv[0], atol=1e-6)
+    assert torch.allclose(aligned[3], norm_adv[3], atol=1e-6)
+    # Carried state after t=3 is gamma * norm_adv[3]
+    assert torch.allclose(past_end, gamma * norm_adv[3:4], atol=1e-6)
+
+    # 3. Shaping term has unit std before beta*gamma scaling (bounded, no explosion)
+    shaping_diff = aligned - norm_adv
+    assert float(shaping_diff.std(unbiased=False)) == pytest.approx(beta * gamma, rel=1e-3)
+
+    # 4. Rollout carry is applied at t=0 when dones[0]=0 and cleared when dones[0]=1
+    carry = torch.tensor([[1.5, -0.5]], dtype=torch.float32)
+    aligned_carried, _ = run_cleanrl.compute_aligned_advantages(
+        adv[:2],
+        torch.zeros_like(dones[:2]),
+        gamma,
+        beta,
+        num_envs=1,
+        n_agents=2,
+        initial_past_adv=carry,
     )
-    aligned_part2, _ = run_cleanrl.compute_aligned_advantages(
-        adv[2:], dones[2:], gamma, beta, num_envs=1, n_agents=2, initial_past_adv=carry
+    norm_part = (adv[:2] - adv[:2].mean()) / (adv[:2].std(unbiased=False) + 1e-8)
+    assert not torch.allclose(aligned_carried[0], norm_part[0])
+
+    dones_reset0 = torch.tensor([[1.0, 1.0], [0.0, 0.0]], dtype=torch.float32)
+    aligned_reset, _ = run_cleanrl.compute_aligned_advantages(
+        adv[:2], dones_reset0, gamma, beta, num_envs=1, n_agents=2, initial_past_adv=carry
     )
-    assert torch.allclose(torch.cat([aligned_part1, aligned_part2], dim=0), aligned, atol=1e-6)
+    assert torch.allclose(aligned_reset[0], norm_part[0], atol=1e-6)
 
 
 def test_run_benchmark_sweep_and_core_plans():
@@ -289,13 +298,15 @@ def test_run_benchmark_sweep_and_core_plans():
     parser = run_benchmark.build_parser()
 
     sweep_plan = run_benchmark.build_benchmark_plan(parser.parse_args(["--mode", "sweep"]))
-    assert len(sweep_plan) == 3
-    assert [s.seed for s in sweep_plan] == [11, 11, 11]
-    assert [s.preset for s in sweep_plan] == ["fair", "fair", "fair"]
-    for spec, expected_beta in zip(sweep_plan, ("0.5", "1.0", "5.0")):
+    assert len(sweep_plan) == 4
+    assert [s.seed for s in sweep_plan] == [99, 99, 99, 99]
+    assert [s.preset for s in sweep_plan] == ["fair", "fair", "fair", "fair"]
+    for spec, expected_beta in zip(sweep_plan, ("0.0", "0.1", "0.5", "1.0")):
         assert "--recurrent" in spec.train_args
         assert "--num-steps" in spec.train_args
         assert "512" in spec.train_args
+        assert "--lr" in spec.train_args and "0.0003" in spec.train_args
+        assert "--ent-coef" in spec.train_args and "0.001" in spec.train_args
         assert "--adalign-beta" in spec.train_args
         assert expected_beta in spec.train_args
 
@@ -304,6 +315,12 @@ def test_run_benchmark_sweep_and_core_plans():
     assert len(core_plan) == 70
     assert {s.seed for s in core_plan} == {11, 22, 33, 44, 55}
     assert {s.preset for s in core_plan} == {"fair", "fair_4p"}
+    qmix_spec = next(s for s in core_plan if "qmix" in s.name)
+    assert "--tau" in qmix_spec.train_args and "0.01" in qmix_spec.train_args
+    assert "--target-network-frequency" in qmix_spec.train_args and "1" in qmix_spec.train_args
+    dqn_spec = next(s for s in core_plan if "dqn" in s.name)
+    assert "--tau" in dqn_spec.train_args and "1.0" in dqn_spec.train_args
+    assert "--target-network-frequency" in dqn_spec.train_args and "200" in dqn_spec.train_args
     svo_specs = [s for s in core_plan if "--svo-angle" in s.train_args]
     assert len(svo_specs) == 10
     paa_specs = [s for s in core_plan if "--adalign-beta" in s.train_args]

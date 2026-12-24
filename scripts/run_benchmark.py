@@ -21,7 +21,8 @@ from pathlib import Path
 from sustainable_foraging.foraging.sustainable_benchmark import get_seeds, list_presets
 
 DEFAULT_CORE_PRESETS = ("fair", "fair_4p")
-DEFAULT_SWEEP_BETAS = (0.5, 1.0, 5.0)
+DEFAULT_SWEEP_BETAS = (0.0, 0.1, 0.5, 1.0)
+DEFAULT_SWEEP_SEED = 99
 ALL_CORE_VARIANTS = ("ppo", "mappo", "dqn", "vdn", "qmix", "svo", "paa")
 
 
@@ -60,14 +61,26 @@ def _build_variant_specs(
     beta_tag = str(adalign_beta).replace(".", "p")
     svo_tag = str(int(svo_angle) if float(svo_angle).is_integer() else svo_angle).replace(".", "p")
 
+    ppo_hparams = ("--lr", "0.0003", "--ent-coef", "0.001")
+    vd_hparams = (
+        "--lr",
+        "0.0001",
+        "--exploration-fraction",
+        "0.5",
+        "--target-network-frequency",
+        "1",
+        "--tau",
+        "0.01",
+    )
+
     registry: dict[str, tuple[str, tuple[str, ...]]] = {
         "ppo": (
             f"sb3_ppo_{preset}_seed{seed}",
-            ("--library", "sb3", "--algorithm", "ppo"),
+            ("--library", "sb3", "--algorithm", "ppo", *ppo_hparams),
         ),
         "mappo": (
             f"cleanrl_mappo_{preset}_seed{seed}",
-            ("--library", "cleanrl", "--algorithm", "mappo"),
+            ("--library", "cleanrl", "--algorithm", "mappo", *ppo_hparams),
         ),
         "dqn": (
             f"cleanrl_dqn_{preset}_seed{seed}",
@@ -80,33 +93,19 @@ def _build_variant_specs(
                 "0.0003",
                 "--exploration-fraction",
                 "0.5",
+                "--target-network-frequency",
+                "200",
+                "--tau",
+                "1.0",
             ),
         ),
         "vdn": (
             f"cleanrl_vdn_{preset}_seed{seed}",
-            (
-                "--library",
-                "cleanrl",
-                "--algorithm",
-                "vdn",
-                "--lr",
-                "0.0001",
-                "--exploration-fraction",
-                "0.5",
-            ),
+            ("--library", "cleanrl", "--algorithm", "vdn", *vd_hparams),
         ),
         "qmix": (
             f"cleanrl_qmix_{preset}_seed{seed}",
-            (
-                "--library",
-                "cleanrl",
-                "--algorithm",
-                "qmix",
-                "--lr",
-                "0.0001",
-                "--exploration-fraction",
-                "0.5",
-            ),
+            ("--library", "cleanrl", "--algorithm", "qmix", *vd_hparams),
         ),
         "svo": (
             f"cleanrl_mappo_svo{svo_tag}_{preset}_seed{seed}",
@@ -115,6 +114,7 @@ def _build_variant_specs(
                 "cleanrl",
                 "--algorithm",
                 "mappo",
+                *ppo_hparams,
                 "--svo-angle",
                 str(svo_angle),
             ),
@@ -126,6 +126,7 @@ def _build_variant_specs(
                 "cleanrl",
                 "--algorithm",
                 "mappo",
+                *ppo_hparams,
                 "--recurrent",
                 "--adalign-beta",
                 str(adalign_beta),
@@ -158,7 +159,7 @@ def build_benchmark_plan(args: argparse.Namespace) -> list[RunSpec]:
 
     if args.mode == "sweep":
         presets = tuple(args.presets) if args.presets else ("fair",)
-        seeds = tuple(args.seeds) if args.seeds else (train_seeds[0],)
+        seeds = tuple(args.seeds) if args.seeds else (DEFAULT_SWEEP_SEED,)
         betas = tuple(args.betas) if args.betas else DEFAULT_SWEEP_BETAS
         for preset in presets:
             for seed in seeds:
@@ -219,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         type=int,
         default=None,
-        help="Override seeds (default: BENCHMARK_SEEDS['train'] for core, [11] for sweep)",
+        help="Override seeds (default: BENCHMARK_SEEDS['train'] for core, [99] for sweep)",
     )
     parser.add_argument(
         "--variants",
@@ -247,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         type=float,
         default=None,
-        help="PAA beta grid used in sweep mode (default: 0.5 1.0 5.0)",
+        help="PAA beta grid used in sweep mode (default: 0.0 0.1 0.5 1.0)",
     )
     parser.add_argument(
         "--svo-angle",

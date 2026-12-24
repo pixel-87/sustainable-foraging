@@ -477,10 +477,16 @@ def compute_aligned_advantages(
     n_agents: int,
     initial_past_adv: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute Proximal Advantage Alignment (PAA) actor advantages (Duque et al., ICLR 2025).
+    """Compute scale-invariant Proximal Advantage Alignment (PAA) advantages (Duque et al., ICLR 2025).
 
-    For each agent ``i`` at step ``t``:
-        A*_i(t) = A_i(t) + beta * gamma * (sum_{k < t} gamma^(t - k) A_i(k)) * mean_{j != i} A_j(t)
+    Standardizes ``advantages`` to zero mean / unit std before accumulating the
+    discounted past-advantage cross-term and normalizes the shaping term by its std,
+    so ``beta * gamma`` directly controls the ratio of opponent shaping to own-advantage
+    regardless of reward scale:
+
+        A_norm = (A - mean(A)) / (std(A) + 1e-8)
+        S_i(t) = (sum_{k < t} gamma^(t - k) A_norm_i(k)) * mean_{j != i} A_norm_j(t)
+        A*_i(t) = A_norm_i(t) + beta * gamma * (S_i(t) / (std(S) + 1e-8))
 
     The discounted past-advantage accumulator resets whenever ``dones[t] == 1`` and is
     returned so callers can carry it seamlessly across rollout boundaries.
@@ -499,14 +505,22 @@ def compute_aligned_advantages(
     if beta == 0.0 or n_agents <= 1:
         return advantages, running_past
 
-    aligned = torch.empty_like(adv_3d)
+    adv_std = adv_3d.std(unbiased=False)
+    norm_adv = (adv_3d - adv_3d.mean()) / (adv_std + 1e-8)
+
+    shaping = torch.empty_like(norm_adv)
     for t in range(num_steps):
         running_past = running_past * (1.0 - dones_3d[t])
-        adv_t = adv_3d[t]
+        adv_t = norm_adv[t]
         opp_mean_t = (adv_t.sum(dim=-1, keepdim=True) - adv_t) / (n_agents - 1)
-        aligned[t] = adv_t + (beta * gamma) * running_past * opp_mean_t
+        shaping[t] = running_past * opp_mean_t
         running_past = gamma * (running_past + adv_t)
 
+    shaping_std = shaping.std(unbiased=False)
+    if shaping_std > 1e-8:
+        shaping = shaping / shaping_std
+
+    aligned = norm_adv + (beta * gamma) * shaping
     return aligned.reshape_as(advantages), running_past
 
 
