@@ -23,6 +23,12 @@ train = [
   "torch>=2.5.0",
 ]
 rllib = ["ray[rllib]>=2.9", "torch>=2.5.0"]
+cpu = ["torch>=2.5.0"]
+cuda = ["torch>=2.5.0"]
+rocm = [
+  "torch>=2.5.0",
+  "pytorch-triton-rocm; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [project.urls]
 Homepage = "https://github.com/pixel-87/sustainable-foraging"
@@ -79,11 +85,36 @@ addopts = "-ra -q --strict-markers"
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
 
+[tool.uv]
+conflicts = [
+  [
+    { extra = "cpu" },
+    { extra = "cuda" },
+    { extra = "rocm" },
+  ],
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
 [[tool.uv.index]]
 name = "pytorch-rocm"
 url = "https://download.pytorch.org/whl/rocm6.1"
-explicit = false
+explicit = true
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-rocm", marker = "sys_platform == 'linux'" }]
-"pytorch-triton-rocm" = { index = "pytorch-rocm" }
+torch = [
+  { index = "pytorch-cpu", extra = "cpu" },
+  { index = "pytorch-cuda", extra = "cuda", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and platform_machine == 'x86_64'" },
+  { index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+]
+"pytorch-triton-rocm" = [
+  { index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+]

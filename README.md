@@ -39,8 +39,13 @@ pip install -e .
 
 #### Using uv (modern Python package manager)
 
+By default, `uv sync` installs PyTorch from PyPI (works out of the box on macOS Apple Silicon / `aarch64`, Linux `aarch64`, Linux `x86_64` with CUDA, and Windows). You can also opt into a specific PyTorch backend extra:
+
 ```bash
-uv sync
+uv sync                 # Default (PyPI — works on aarch64, macOS, Linux x86_64, Windows)
+uv sync --extra cpu     # Lightweight CPU-only PyTorch wheels
+uv sync --extra cuda    # Explicit CUDA 12.4 wheels (Linux/Windows x86_64)
+uv sync --extra rocm    # AMD ROCm 6.1 wheels (Linux x86_64)
 ```
 
 #### Using Nix
