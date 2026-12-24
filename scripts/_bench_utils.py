@@ -130,10 +130,13 @@ def save_experiment_config(
     algorithm: str,
     library: str,
     total_timesteps: int,
+    env_config: dict[str, Any] | None = None,
     **extra_hyperparams: Any,
 ) -> Path:
     """Persist an experiment config that ``compare_algorithms.py`` can load."""
-    env_config: dict[str, Any] = get_preset(preset)
+    resolved_env_config: dict[str, Any] = (
+        dict(env_config) if env_config is not None else get_preset(preset)
+    )
 
     experiment_config: dict[str, Any] = {
         "benchmark": BENCHMARK_NAME,
@@ -143,7 +146,7 @@ def save_experiment_config(
         "algorithm": algorithm,
         "library": library,
         "seed_splits": BENCHMARK_SEEDS,
-        "environment": env_config,
+        "environment": resolved_env_config,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         **extra_hyperparams,
     }
@@ -217,5 +220,16 @@ def get_standard_parser(
         type=int,
         default=0,
         help="Number of CPUs for vectorized environments (0=sequential) (default: 0)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=1,
+        help="Random seed (default: 1)",
+    )
+    parser.add_argument(
+        "--grid-obs",
+        action="store_true",
+        help="Use 3-channel grid observations instead of flat coordinate vectors",
     )
     return parser

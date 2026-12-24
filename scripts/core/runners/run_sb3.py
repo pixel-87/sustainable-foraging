@@ -10,7 +10,13 @@ from stable_baselines3.common.callbacks import BaseCallback
 from sustainable_foraging.foraging.sustainable_benchmark import BENCHMARK_NAME
 
 from scripts._bench_utils import MetricsTracker, save_experiment_config
-from scripts.core.env_utils import make_env
+from scripts.core.env_utils import env_overrides_from_args, make_env
+from scripts.core.log_utils import extract_episode_metrics
+
+SB3_ALGORITHMS = {
+    "PPO": PPO,
+    "A2C": A2C,
+}
 
 
 class EpisodeMetricsCallback(BaseCallback):
@@ -21,17 +27,13 @@ class EpisodeMetricsCallback(BaseCallback):
         self._tracker = tracker
 
     def _on_step(self) -> bool:
-        infos = self.locals.get("infos", [])
-        for info in infos:
-            if "episode_metrics" in info:
-                metrics = info["episode_metrics"]
-                self._tracker.on_episode_end(self.num_timesteps, metrics)
+        for metrics in extract_episode_metrics(self.locals.get("infos", [])):
+            self._tracker.on_episode_end(self.num_timesteps, metrics)
 
-                # Also log to TensorBoard
-                self.logger.record("episode/reward", metrics["reward_total"])
-                self.logger.record("episode/length", metrics["length"])
-                self.logger.record("episode/foods_collected", metrics["foods_collected"])
-                self.logger.record("episode/count", self._tracker.episode_count)
+            self.logger.record("episode/reward", metrics["reward_total"])
+            self.logger.record("episode/length", metrics["length"])
+            self.logger.record("episode/foods_collected", metrics["foods_collected"])
+            self.logger.record("episode/count", self._tracker.episode_count)
         return True
 
     def _on_training_end(self) -> None:
@@ -40,6 +42,9 @@ class EpisodeMetricsCallback(BaseCallback):
 
 def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
     algo_name = algorithm.upper()
+    if algo_name not in SB3_ALGORITHMS:
+        raise ValueError(f"Unknown SB3 algorithm: {algo_name}")
+
     run_name = args.name or f"sb3_{algorithm}_{time.strftime('%Y%m%d_%H%M%S')}"
     log_dir = Path("logs") / run_name
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -47,15 +52,16 @@ def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
     model_path = log_dir / "model"
     csv_path = log_dir / "metrics.csv"
 
-    # Create env
-    env, _env_config = make_env(
+    overrides = env_overrides_from_args(args)
+    env, env_config = make_env(
         preset=args.preset,
         num_envs=args.num_envs,
+        config_overrides=overrides,
         vectorize_for_cleanrl_sb3=True,
         base_class="stable_baselines3",
+        num_cpus=args.num_cpus,
     )
 
-    # Save config
     save_experiment_config(
         log_dir,
         run_name,
@@ -63,10 +69,12 @@ def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
         algorithm=algo_name,
         library="SB3",
         total_timesteps=args.timesteps,
+        env_config=env_config,
         learning_rate=args.lr,
         num_envs=args.num_envs,
         batch_size=args.batch_size,
         gamma=args.gamma,
+        seed=args.seed,
         policy="MlpPolicy",
     )
 
@@ -80,64 +88,49 @@ def run_sb3(args: argparse.Namespace, algorithm: str = "ppo") -> None:
     print(f"Batch Size : {args.batch_size}")
     print()
 
-    # Create model
+    model_kwargs = {
+        "verbose": 1,
+        "learning_rate": args.lr,
+        "gamma": args.gamma,
+        "ent_coef": getattr(args, "ent_coef", 0.0),
+        "seed": args.seed,
+        "tensorboard_log": str(tb_dir),
+    }
     if algo_name == "PPO":
-        model = PPO(
-            "MlpPolicy",
-            env,
-            verbose=1,
-            learning_rate=args.lr,
-            batch_size=args.batch_size,
-            gamma=args.gamma,
-            ent_coef=getattr(args, "ent_coef", 0.0),
-            tensorboard_log=str(tb_dir),
-        )
-    elif algo_name == "A2C":
-        model = A2C(
-            "MlpPolicy",
-            env,
-            verbose=1,
-            learning_rate=args.lr,
-            gamma=args.gamma,
-            ent_coef=getattr(args, "ent_coef", 0.0),
-            tensorboard_log=str(tb_dir),
-        )
-    else:
-        raise ValueError(f"Unknown SB3 algorithm: {algo_name}")
+        model_kwargs["batch_size"] = args.batch_size
 
-    # Train
+    model = SB3_ALGORITHMS[algo_name]("MlpPolicy", env, **model_kwargs)
+
     tracker = MetricsTracker(csv_path)
     callback = EpisodeMetricsCallback(tracker)
     print(f"Starting {algo_name} training...")
     model.learn(total_timesteps=args.timesteps, callback=callback)
 
-    # Save
     model.save(str(model_path))
     print(f"  Model saved to: {model_path}.zip")
 
-    # Evaluate
-    print("\nEvaluating trained model (10 episodes)...")
+    # Evaluate for 10 full episodes
+    eval_episodes = 10
+    print(f"\nEvaluating trained model ({eval_episodes} episodes)...")
     env.close()
     eval_env, _ = make_env(
         preset=args.preset,
         num_envs=1,
+        config_overrides=overrides,
         vectorize_for_cleanrl_sb3=True,
         base_class="stable_baselines3",
     )
 
     obs = eval_env.reset()
-    eval_rewards = []
-    ep_reward = 0.0
-    for _ in range(500):
+    eval_rewards: list[float] = []
+    max_eval_steps = eval_episodes * env_config.get("max_episode_steps", 500) + 100
+    for _ in range(max_eval_steps):
         action, _ = model.predict(obs, deterministic=True)
-        obs, reward, done, _info = eval_env.step(action)
-        ep_reward += float(sum(reward))
-        if any(done):
-            eval_rewards.append(ep_reward)
-            ep_reward = 0.0
-            obs = eval_env.reset()
-            if len(eval_rewards) >= 10:
-                break
+        obs, _reward, _done, infos = eval_env.step(action)
+        for metrics in extract_episode_metrics(infos):
+            eval_rewards.append(float(metrics["reward_total"]))
+        if len(eval_rewards) >= eval_episodes:
+            break
 
     if eval_rewards:
         print(f"  Eval episodes  : {len(eval_rewards)}")

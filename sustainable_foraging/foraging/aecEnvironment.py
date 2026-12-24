@@ -10,6 +10,8 @@ from gymnasium.utils import seeding
 from pettingzoo import AECEnv
 from pettingzoo.utils import AgentSelector
 
+from .sustainable_benchmark import compute_critical_alpha
+
 
 class Action(Enum):
     """Discrete action space for agents."""
@@ -146,16 +148,16 @@ class ForagingEnv(AECEnv):
         # Heuristic Scaling: Maintain sustainability equilibrium (Knife-Edge)
         # This ensures 'a' scales mathematically so collapse is always possible but avoidable.
         if food_regeneration_rate is None:
-            # Formula: a_critical = 1 + (4 * N * d * c) / (K * E)
-            # where c=1.5 is the realistic cost multiplier from benchmarks
-            N = len(self.players)
-            d = self.energy_depletion_rate
-            E = self.food_energy_value
-            K = self.max_num_food
-            c = 1.5
-
-            f_min = (N * d * c) / E
-            self.food_regeneration_rate = round(1.0 + (4.0 * f_min) / K, 4)
+            self.food_regeneration_rate = round(
+                compute_critical_alpha(
+                    players=len(self.players),
+                    energy_depletion_rate=self.energy_depletion_rate,
+                    max_num_food=self.max_num_food,
+                    food_energy_value=self.food_energy_value,
+                    cost_multiplier=1.5,
+                ),
+                4,
+            )
         else:
             self.food_regeneration_rate = food_regeneration_rate
 
@@ -211,24 +213,23 @@ class ForagingEnv(AECEnv):
         - player description (x, y, energy)*player_count
         """
         if not self._grid_observation:
-            field_x = self.field.shape[1]
-            field_y = self.field.shape[0]
-            # field_size = field_x * field_y
-
+            # Coordinates in _make_obs_array are stored as (row, col) = (y, x)
+            max_row = self.rows - 1
+            max_col = self.cols - 1
             max_num_food = self.max_num_food
 
             if self._observe_agent_energy:
                 min_obs = [-1, -1] * max_num_food + [-1, -1, 0] * len(self.players)
-                max_obs = [field_x - 1, field_y - 1] * max_num_food + [
-                    field_x - 1,
-                    field_y - 1,
+                max_obs = [max_row, max_col] * max_num_food + [
+                    max_row,
+                    max_col,
                     self.max_energy,
                 ] * len(self.players)
             else:
                 min_obs = [-1, -1] * max_num_food + [-1, -1] * len(self.players)
-                max_obs = [field_x - 1, field_y - 1] * max_num_food + [
-                    field_x - 1,
-                    field_y - 1,
+                max_obs = [max_row, max_col] * max_num_food + [
+                    max_row,
+                    max_col,
                 ] * len(self.players)
         else:
             # grid observation space
@@ -264,7 +265,7 @@ class ForagingEnv(AECEnv):
         for p in obs.players:
             player = Player()
             player.setup(p.position, p.energy, obs.field.shape)
-            player.score = p.score if p.score else 0
+            player.score = getattr(p, "score", 0) or 0
             players.append(player)
 
         env = cls(
@@ -316,23 +317,24 @@ class ForagingEnv(AECEnv):
             + self.field[row, max(col - distance, 0) : min(col + distance + 1, self.cols)].sum()
         )
 
+    def _adjacent_cells(self, row, col):
+        """Yield valid in-bounds 4-neighbor (row, col) coordinates."""
+        if row > 0:
+            yield row - 1, col
+        if row < self.rows - 1:
+            yield row + 1, col
+        if col > 0:
+            yield row, col - 1
+        if col < self.cols - 1:
+            yield row, col + 1
+
     def adjacent_food(self, row, col):
-        return (
-            self.field[max(row - 1, 0), col]
-            + self.field[min(row + 1, self.rows - 1), col]
-            + self.field[row, max(col - 1, 0)]
-            + self.field[row, min(col + 1, self.cols - 1)]
-        )
+        return sum(self.field[r, c] for r, c in self._adjacent_cells(row, col))
 
     def adjacent_food_location(self, row, col):
-        if row > 1 and self.field[row - 1, col] > 0:
-            return row - 1, col
-        elif row < self.rows - 1 and self.field[row + 1, col] > 0:
-            return row + 1, col
-        elif col > 1 and self.field[row, col - 1] > 0:
-            return row, col - 1
-        elif col < self.cols - 1 and self.field[row, col + 1] > 0:
-            return row, col + 1
+        for r, c in self._adjacent_cells(row, col):
+            if self.field[r, c] > 0:
+                return r, c
         return None  # No adjacent food found
 
     def adjacent_players(self, row, col):
@@ -607,11 +609,15 @@ class ForagingEnv(AECEnv):
 
         self.field = np.zeros(self.field_size, np.int32)
 
-        # Generate food zones
+        # Generate food zones (guard bounds for small grids)
         self.food_zones = []
+        row_lo = 2 if self.rows >= 5 else 1
+        row_hi = max(row_lo + 1, self.rows - row_lo)
+        col_lo = 2 if self.cols >= 5 else 1
+        col_hi = max(col_lo + 1, self.cols - col_lo)
         for _ in range(self.num_food_zones):
-            row = self._np_random.integers(2, self.rows - 2)
-            col = self._np_random.integers(2, self.cols - 2)
+            row = self._np_random.integers(row_lo, row_hi)
+            col = self._np_random.integers(col_lo, col_hi)
             self.food_zones.append((row, col))
 
         self.spawn_players(self.max_energy)
@@ -676,15 +682,15 @@ class ForagingEnv(AECEnv):
         if self._agent_selector.is_last():
             # Execute all buffered actions
             actions_list = [self._actions[a] for a in self.agents]
-            _, rewards, done, truncated, info = self._process_actions(actions_list)
+            _, rewards, terminated, truncated, info = self._process_actions(actions_list)
 
-            # Update agent states
+            # Update agent states (copy info per agent so wrapper mutations don't alias)
             for a in self.agents:
                 self.rewards[a] = rewards[self.agent_name_mapping[a]]
                 self._cumulative_rewards[a] = rewards[self.agent_name_mapping[a]]
-                self.terminations[a] = done
+                self.terminations[a] = terminated
                 self.truncations[a] = truncated
-                self.infos[a] = info
+                self.infos[a] = dict(info)
         else:
             self._clear_rewards()
 
@@ -692,7 +698,9 @@ class ForagingEnv(AECEnv):
 
     def _was_dead_step(self, action):
         """Handle step for an agent that is already terminated or truncated."""
-        # When all agents are done, clear everything
+        if action is not None:
+            raise ValueError("when an agent is dead, the only valid action is None")
+        # When all agents have stepped past terminal state, clear active agents
         if self._agent_selector.is_last():
             self.agents = []
             self.rewards = {}
@@ -714,21 +722,20 @@ class ForagingEnv(AECEnv):
             self._cumulative_rewards[agent] += self.rewards[agent]
 
     def _validate_actions(self, actions):
-        """Validate and sanitize actions."""
-        # sanitize actions
-        actions = [
-            Action(a) if Action(a) in self._valid_actions[p] else Action.NONE
-            for p, a in zip(self.players, actions)
-        ]
-
-        # check if actions are valid
-        for i, (player, action) in enumerate(zip(self.players, actions)):
-            if action not in self._valid_actions[player]:
+        """Validate and sanitize actions, tracking failed LOAD attempts."""
+        validated = []
+        for player, raw_action in zip(self.players, actions):
+            action = Action(raw_action)
+            if action in self._valid_actions[player]:
+                validated.append(action)
+            else:
+                if action == Action.LOAD:
+                    self._step_failed_loads += 1
                 self.logger.info(
                     f"{player.name}{player.position} attempted invalid action {action}."
                 )
-                actions[i] = Action.NONE
-        return actions
+                validated.append(Action.NONE)
+        return validated
 
     def _get_proposed_position(self, player, action):
         if action == Action.NORTH:
@@ -741,49 +748,66 @@ class ForagingEnv(AECEnv):
             return (player.position[0], player.position[1] + 1)
         return player.position
 
-    def _resolve_player_movements(self, actions):
-        """Resolve player movements and identify loading players."""
-        loading_players = set()
-        collisions = defaultdict(list)
+    def _revert_colliding_moves(self, proposed: dict[Player, tuple[int, int]]) -> bool:
+        """Revert any players moving into a contested cell; return True if any move reverted."""
+        cell_occupants: dict[tuple[int, int], list[Player]] = defaultdict(list)
+        for player, target_pos in proposed.items():
+            cell_occupants[target_pos].append(player)
 
-        # check for collisions
+        reverted = False
+        for occupants in cell_occupants.values():
+            if len(occupants) <= 1:
+                continue
+            self._step_collisions += 1
+            for player in occupants:
+                if player.position is not None and proposed[player] != player.position:
+                    proposed[player] = player.position
+                    reverted = True
+        return reverted
+
+    def _resolve_player_movements(self, actions):
+        """Resolve player movements with iterative collision resolution and return loading players."""
+        loading_players = []
+        proposed: dict[Player, tuple[int, int]] = {}
+
         for player, action in zip(self.players, actions):
             if player.position is None:
                 continue
 
-            target_pos = self._get_proposed_position(player, action)
-            collisions[target_pos].append(player)
-
+            proposed[player] = self._get_proposed_position(player, action)
             if action == Action.LOAD:
-                loading_players.add(player)
+                loading_players.append(player)
 
-        # do movements for non-colliding players
-        for k, v in collisions.items():
-            if len(v) > 1:  # collision
-                self._step_collisions += 1
-                continue
-            v[0].position = k
+        # Iteratively revert colliding moves until no two players target the same cell.
+        # (2-player swaps have distinct targets so they remain allowed.)
+        while self._revert_colliding_moves(proposed):
+            pass
+
+        for player, target_pos in proposed.items():
+            player.position = target_pos
 
         return loading_players
 
     def _process_food_loading(self, loading_players):
-        """Process food loading attempt by players."""
-        while loading_players:
-            # find adjacent food
-            player = loading_players.pop()
+        """Process food loading attempts deterministically in player order."""
+        remaining = list(loading_players)
+        while remaining:
+            player = remaining.pop(0)
             if player.position is None:
                 continue
             food_location = self.adjacent_food_location(*player.position)
             if food_location is None:
-                # No adjacent food, skip this player
+                self._step_failed_loads += 1
                 continue
             frow, fcol = food_location
 
-            adj_players = self.adjacent_players(frow, fcol)
-            adj_players = [p for p in adj_players if p in loading_players or p is player]
+            remaining_set = set(remaining)
+            adj_players = [
+                p for p in self.adjacent_players(frow, fcol) if p is player or p in remaining_set
+            ]
 
-            # remove other participants from the set so we don't process them again
-            loading_players = loading_players - set(adj_players)
+            processed = set(adj_players)
+            remaining = [p for p in remaining if p not in processed]
 
             # the food was loaded and each player scores points
             self._step_foods_collected += 1
@@ -798,7 +822,7 @@ class ForagingEnv(AECEnv):
                 # Diminishing returns for hoarding — hungry agents benefit more
                 e_before = max(a.energy, 1.0)  # floor at 1 to avoid log(0)
                 a.energy = min(a.max_energy, a.energy + energy_per_player)
-                e_after = a.energy
+                e_after = max(a.energy, e_before)
                 k = self.food_energy_value  # scaling constant
                 a.reward += float(k * (np.log(e_after) - np.log(e_before)))
 
@@ -806,14 +830,20 @@ class ForagingEnv(AECEnv):
             self.field[frow, fcol] = 0
 
     def _update_game_state(self):
-        """Update game over state and player scores."""
+        """Update termination/truncation state and player scores.
+
+        Returns:
+            tuple[bool, bool]: (terminated, truncated)
+        """
         any_dead = False
         for p in self.players:
             if p.is_dead:
                 p.position = None
                 any_dead = True
 
-        self._game_over = any_dead or self._max_episode_steps <= self.current_step
+        terminated = any_dead
+        truncated = (not terminated) and (self.current_step >= self._max_episode_steps)
+        self._game_over = terminated or truncated
         self._gen_valid_moves()
 
         for p in self.players:
@@ -822,13 +852,15 @@ class ForagingEnv(AECEnv):
             else:
                 p.score = p.reward
 
+        return terminated, truncated
+
     def _process_actions(self, actions):
         self.current_step += 1
 
         for p in self.players:
             p.reward = 0
             if not p.is_dead and p.energy is not None:
-                p.energy -= self.energy_depletion_rate
+                p.energy = max(0.0, p.energy - self.energy_depletion_rate)
 
         # Reset per-step metric counters
         self._step_foods_collected = 0
@@ -849,9 +881,9 @@ class ForagingEnv(AECEnv):
             if (
                 not p.is_dead
                 and p.energy is not None
-                and a in [Action.NORTH, Action.SOUTH, Action.EAST, Action.WEST]
+                and a in (Action.NORTH, Action.SOUTH, Action.EAST, Action.WEST)
             ):
-                p.energy -= self.energy_depletion_rate
+                p.energy = max(0.0, p.energy - self.energy_depletion_rate)
 
         loading_players = self._resolve_player_movements(actions)
         self._process_food_loading(loading_players)
@@ -883,14 +915,12 @@ class ForagingEnv(AECEnv):
         elif diff < 0:
             self._remove_food_units(-diff)
 
-        self._update_game_state()
+        terminated, truncated = self._update_game_state()
 
         rewards = [p.reward for p in self.players]
-        done = self._game_over
-        truncated = False
         info = self._get_info()
 
-        return self._make_gym_obs(), rewards, done, truncated, info
+        return self._make_gym_obs(), rewards, terminated, truncated, info
 
     def _spawn_food_units(self, count):
         """Spawn `count` food units near existing food patches or food zones."""

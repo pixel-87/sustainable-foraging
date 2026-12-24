@@ -542,5 +542,117 @@ def test_loading_logic_normalization(simple2p1f):
     assert env.field[2, 2] == 0  # Food removed
 
 
+def test_truncation_vs_termination():
+    """Hitting max_episode_steps should set truncated=True, terminated=False; death sets terminated=True."""
+    # Case 1: Horizon truncation (plenty of energy, short horizon)
+    env_trunc = ForagingEnv(
+        players=2,
+        max_energy=50,
+        energy_depletion_rate=1,
+        max_episode_steps=3,
+        field_size=(8, 8),
+        max_num_food=1,
+    )
+    env_trunc.reset(seed=0)
+    last_term = last_trunc = False
+    for _ in env_trunc.agent_iter():
+        _obs, _rew, term, trunc, _info = env_trunc.last()
+        if term or trunc:
+            last_term, last_trunc = term, trunc
+            env_trunc.step(None)
+        else:
+            env_trunc.step(Action.NONE.value)
+    assert last_trunc is True
+    assert last_term is False
+
+    # Case 2: Starvation termination (energy runs out before max_episode_steps)
+    env_term = ForagingEnv(
+        players=2,
+        max_energy=2,
+        energy_depletion_rate=1,
+        max_episode_steps=50,
+        field_size=(8, 8),
+        max_num_food=1,
+    )
+    env_term.reset(seed=0)
+    last_term = last_trunc = False
+    for _ in env_term.agent_iter():
+        _obs, _rew, term, trunc, _info = env_term.last()
+        if term or trunc:
+            last_term, last_trunc = term, trunc
+            env_term.step(None)
+        else:
+            env_term.step(Action.NONE.value)
+    assert last_term is True
+    assert last_trunc is False
+
+
+def test_non_square_grid_observation_space():
+    """Non-square grids should match (row, col) observation space bounds."""
+    env = ForagingEnv(
+        players=2,
+        field_size=(6, 10),
+        max_num_food=2,
+        sight=10,
+        grid_observation=False,
+    )
+    env.reset(seed=42)
+    env.players[0].position = (5, 9)
+    env.players[1].position = (0, 8)
+    env._gen_valid_moves()
+    obs = env._make_gym_obs()
+    for i, agent in enumerate(env.possible_agents):
+        assert env.observation_space(agent).contains(obs[i])
+
+
+def test_adjacent_food_at_zero_border():
+    """adjacent_food_location must detect food located on row 0 or col 0."""
+    env = ForagingEnv(players=2, field_size=(6, 6), max_num_food=2)
+    env.reset(seed=0)
+    env.field[:] = 0
+    env.field[0, 3] = 1
+    assert env.adjacent_food_location(1, 3) == (0, 3)
+
+    env.field[:] = 0
+    env.field[3, 0] = 1
+    assert env.adjacent_food_location(3, 1) == (3, 0)
+
+
+def test_chain_collision_three_players():
+    """Chain collisions must not allow a trailing player to land on a blocked player's cell."""
+    env = ForagingEnv(players=3, field_size=(8, 8), max_num_food=1)
+    env.reset(seed=0)
+    env.field[:] = 0
+    env.players[0].position = (4, 1)
+    env.players[1].position = (4, 2)
+    env.players[2].position = (4, 3)
+    env._gen_valid_moves()
+
+    # P0 moves EAST -> (4,2), P1 moves EAST -> (4,3), P2 stays at (4,3)
+    env.step(Action.EAST.value)
+    env.step(Action.EAST.value)
+    env.step(Action.NONE.value)
+
+    positions = [p.position for p in env.players]
+    assert len(set(positions)) == 3
+    assert positions == [(4, 1), (4, 2), (4, 3)]
+
+
+def test_failed_loads_and_independent_info_dicts():
+    """Invalid LOAD attempts increment failed_loads and infos are independent per agent."""
+    env = ForagingEnv(players=2, field_size=(8, 8), max_num_food=1)
+    env.reset(seed=0)
+    env.field[:] = 0
+    env.players[0].position = (1, 1)
+    env.players[1].position = (6, 6)
+    env._gen_valid_moves()
+
+    env.step(Action.LOAD.value)
+    env.step(Action.NONE.value)
+
+    assert env.infos["player_0"]["failed_loads"] == 1
+    assert env.infos["player_0"] is not env.infos["player_1"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

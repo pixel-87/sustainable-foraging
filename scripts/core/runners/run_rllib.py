@@ -11,13 +11,14 @@ from ray.rllib.algorithms.callbacks import DefaultCallbacks
 from ray.rllib.algorithms.ppo import PPOConfig
 from ray.rllib.env.wrappers.pettingzoo_env import PettingZooEnv
 from ray.tune.registry import register_env
+from sustainable_foraging.foraging.sustainable_benchmark import get_preset
 
 from scripts._bench_utils import MetricsTracker, save_experiment_config
-from scripts.core.env_utils import make_env
+from scripts.core.env_utils import env_overrides_from_args, make_env
 
 
 class BenchmarkCallbacks(DefaultCallbacks):
-    """Write episode stats to RLlib's custom metrics for driver-side logging."""
+    """Write numeric episode stats to RLlib's custom metrics for driver-side logging."""
 
     def on_episode_end(self, *, episode: Any, env_index: int, **kwargs: Any) -> None:
         try:
@@ -30,23 +31,25 @@ class BenchmarkCallbacks(DefaultCallbacks):
 
         if not last_step_infos:
             return
-        first_agent = next(iter(last_step_infos.keys()))
-        last_info = last_step_infos[first_agent]
 
-        if "episode_metrics" in last_info:
-            metrics = last_info["episode_metrics"]
-            for k, v in metrics.items():
-                episode.custom_metrics[k] = v
+        for last_info in last_step_infos.values():
+            if isinstance(last_info, dict) and "episode_metrics" in last_info:
+                metrics = last_info["episode_metrics"]
+                for k, v in metrics.items():
+                    if isinstance(v, (int, float)):
+                        episode.custom_metrics[k] = float(v)
+                break
 
 
 def env_creator(config: dict[str, Any]) -> PettingZooEnv:
+    import supersuit as ss
+
     env, _ = make_env(
         preset=config.get("preset", "fair"),
         num_envs=1,
+        config_overrides=config.get("config_overrides"),
         vectorize_for_cleanrl_sb3=False,
     )
-    import supersuit as ss
-
     env = ss.flatten_v0(env)
     return PettingZooEnv(env)
 
@@ -57,18 +60,8 @@ def run_rllib(args: argparse.Namespace) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     tracker = MetricsTracker(log_dir / "metrics.csv")
 
-    save_experiment_config(
-        log_dir,
-        run_name,
-        args.preset,
-        algorithm="PPO",
-        library="RLlib",
-        total_timesteps=args.timesteps,
-        learning_rate=args.lr,
-        num_envs=args.num_envs,
-        batch_size=args.batch_size,
-        gamma=args.gamma,
-    )
+    overrides = env_overrides_from_args(args)
+    env_cfg = {"preset": args.preset, "config_overrides": overrides}
 
     try:
         ray.init(address="auto", ignore_reinit_error=True)
@@ -78,19 +71,39 @@ def run_rllib(args: argparse.Namespace) -> None:
     env_name = "sustainable_foraging"
     register_env(env_name, env_creator)
 
-    dummy_env = env_creator({"preset": args.preset})
-    first_agent = next(iter(dummy_env.get_agent_ids()))
-    obs_space = getattr(dummy_env.observation_space, "spaces", {})[first_agent]
-    act_space = getattr(dummy_env.action_space, "spaces", {})[first_agent]
+    dummy_env = env_creator(env_cfg)
+    try:
+        first_agent = next(iter(dummy_env.get_agent_ids()))
+        obs_space = getattr(dummy_env.observation_space, "spaces", {})[first_agent]
+        act_space = getattr(dummy_env.action_space, "spaces", {})[first_agent]
+    finally:
+        dummy_env.close()
+
+    resolved_env_config = {**get_preset(args.preset), **overrides}
+    save_experiment_config(
+        log_dir,
+        run_name,
+        args.preset,
+        algorithm="PPO",
+        library="RLlib",
+        total_timesteps=args.timesteps,
+        env_config=resolved_env_config,
+        learning_rate=args.lr,
+        num_envs=args.num_envs,
+        batch_size=args.batch_size,
+        gamma=args.gamma,
+        seed=args.seed,
+    )
 
     def policy_mapping_fn(agent_id, *_args, **_kwargs):
         return "shared_policy"
 
     config = (
         PPOConfig()
-        .environment(env_name, env_config={"preset": args.preset})
+        .environment(env_name, env_config=env_cfg)
         .env_runners(num_env_runners=max(1, args.num_envs - 1))
         .training(train_batch_size=args.batch_size, lr=args.lr, gamma=args.gamma)
+        .debugging(seed=args.seed)
         .multi_agent(
             policies={"shared_policy": (None, obs_space, act_space, {})},
             policy_mapping_fn=policy_mapping_fn,
@@ -126,6 +139,5 @@ def run_rllib(args: argparse.Namespace) -> None:
         )
 
     algo.save(str(log_dir / "model"))
-    if tracker:
-        tracker.close()
+    tracker.close()
     ray.shutdown()

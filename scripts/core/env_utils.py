@@ -44,6 +44,14 @@ def custom_concat_vec_envs_v1(vec_env, num_vec_envs, num_cpus=0, base_class="gym
         raise ValueError("base_class unsupported")
 
 
+def env_overrides_from_args(args: Any) -> dict[str, Any]:
+    """Build environment config overrides from parsed CLI arguments."""
+    overrides: dict[str, Any] = {}
+    if getattr(args, "grid_obs", False):
+        overrides["grid_observation"] = True
+    return overrides
+
+
 def make_env(
     preset: str = "fair",
     num_envs: int = 1,

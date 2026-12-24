@@ -109,7 +109,7 @@ _EASY_PARAMS: dict[str, Any] = {
     "max_num_food": 3,
     "sight": 8,
     "max_episode_steps": 500,
-    "grid_observation": True,
+    "grid_observation": False,
 }
 
 _FAIR_PARAMS: dict[str, Any] = {
@@ -122,7 +122,7 @@ _FAIR_PARAMS: dict[str, Any] = {
     "max_num_food": 2,
     "sight": 8,
     "max_episode_steps": 500,
-    "grid_observation": True,
+    "grid_observation": False,
 }
 
 _HARD_PARAMS: dict[str, Any] = {
@@ -135,7 +135,7 @@ _HARD_PARAMS: dict[str, Any] = {
     "max_num_food": 2,
     "sight": 8,
     "max_episode_steps": 500,
-    "grid_observation": True,
+    "grid_observation": False,
 }
 
 # Compute alpha_critical for each preset

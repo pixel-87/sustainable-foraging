@@ -43,8 +43,7 @@ def parse_args() -> argparse.Namespace:
         help="Which RL algorithm to use",
     )
 
-    # Add CleanRL specific args
-    parser.add_argument("--seed", type=int, default=1, help="Random seed (CleanRL)")
+    # Add CleanRL / shared RL args
     parser.add_argument(
         "--cpu", action="store_true", help="Force CPU even if CUDA is available (CleanRL)"
     )
