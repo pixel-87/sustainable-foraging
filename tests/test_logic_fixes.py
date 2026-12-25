@@ -149,7 +149,7 @@ def test_svo_cli_flag_shapes_agent_rewards_while_preserving_raw_metrics():
         _, rewards, _, truncs, infos = env.step(
             {"player_0": Action.LOAD.value, "player_1": Action.NONE.value}
         )
-        raw_r0 = 10.0 * (math.log(50.0) - math.log(49.0))
+        raw_r0 = (50.0 - 49.0) / 10.0
         expected_shaped = raw_r0 * math.cos(math.radians(45.0))
 
         # Agents receive prosocial SVO-shaped rewards
