@@ -584,6 +584,219 @@ def plot_food_trajectories(
     return out_path
 
 
+def compute_schelling_data(
+    env_config: dict[str, Any],
+    coop_policy: Callable[[AECForagingEnv, list[np.ndarray]], list[int]],
+    defect_policy: Callable[[AECForagingEnv, list[np.ndarray]], list[int]],
+    seeds: tuple[int, ...] | list[int],
+) -> dict[str, np.ndarray]:
+    """Compute Schelling diagram payoffs R_c(l+1) and R_d(l) for l = 0..N-1 cooperating co-players.
+
+    For each composition with ``k`` cooperators (agents ``0..k-1``) and ``N - k`` defectors
+    (agents ``k..N-1``), rolls out ``seeds`` and records the mean per-agent return of each group.
+    """
+    n_agents = int(env_config["players"])
+    max_steps = int(env_config.get("max_episode_steps", 500))
+    n_eps = len(seeds)
+
+    coop_payoffs = np.zeros((n_eps, n_agents), dtype=float)  # col l -> R_c(l + 1)
+    defect_payoffs = np.zeros((n_eps, n_agents), dtype=float)  # col l -> R_d(l)
+    mean_welfare = np.zeros((n_eps, n_agents + 1), dtype=float)  # col k -> mean return for k coops
+
+    env = AECForagingEnv(**env_config)
+    try:
+        for k in range(n_agents + 1):
+            for s_idx, seed in enumerate(seeds):
+                env.reset(seed=int(seed))
+                ep_returns = np.zeros(n_agents, dtype=float)
+
+                for _ in range(max_steps):
+                    if not env.agents:
+                        break
+                    obs_list = [env.observe(a) for a in env.agents]
+                    c_acts = coop_policy(env, obs_list) if k > 0 else None
+                    d_acts = defect_policy(env, obs_list) if k < n_agents else None
+                    actions = [
+                        c_acts[i] if (i < k and c_acts is not None) else d_acts[i]  # type: ignore[index]
+                        for i in range(n_agents)
+                    ]
+                    for act in actions:
+                        env.step(act)
+
+                    info0 = env.infos.get("player_0", {})
+                    step_rews = info0.get("per_agent_rewards")
+                    if step_rews is not None:
+                        ep_returns += np.asarray(step_rews, dtype=float)
+
+                    if any(env.terminations.values()) or any(env.truncations.values()):
+                        break
+
+                mean_welfare[s_idx, k] = float(ep_returns.mean())
+                if k > 0:
+                    coop_payoffs[s_idx, k - 1] = float(ep_returns[:k].mean())
+                if k < n_agents:
+                    defect_payoffs[s_idx, k] = float(ep_returns[k:].mean())
+    finally:
+        env.close()
+
+    return {
+        "coop_payoffs": coop_payoffs,
+        "defect_payoffs": defect_payoffs,
+        "mean_welfare": mean_welfare,
+    }
+
+
+def _resolve_schelling_policies(
+    preset: str,
+    checkpoint_runs: list[dict[str, Any]],
+    label: str | None,
+    *,
+    default_role: str,
+) -> tuple[str, list[Callable[[AECForagingEnv, list[np.ndarray]], list[int]]]]:
+    """Resolve a policy label to one or more rollout callables (pooling trained seeds)."""
+
+    def greedy_fn(env: AECForagingEnv, _obs: list[np.ndarray]) -> list[int]:
+        return [_greedy_action(env, i) for i in range(len(env.players))]
+
+    if label is not None and label.upper() in ("GREEDY", "BASELINE/GREEDY"):
+        return "BASELINE/GREEDY", [greedy_fn]
+
+    matching_runs = [r for r in checkpoint_runs if r["preset"] == preset]
+    if label is None:
+        if default_role == "defect":
+            # Prefer vanilla MAPPO if available, else fall back to Greedy
+            for candidate in ("CLEANRL/MAPPO", "SB3/PPO", "CLEANRL/DQN"):
+                if any(r["label"] == candidate for r in matching_runs):
+                    label = candidate
+                    break
+            if label is None:
+                return "BASELINE/GREEDY", [greedy_fn]
+        else:
+            # Prefer highest-IQM cooperative checkpoint (SVO / VDN / PAA)
+            preferred = [
+                r
+                for r in matching_runs
+                if any(tag in r["label"] for tag in ("SVO", "VDN", "PAA", "QMIX"))
+            ]
+            pool = preferred or matching_runs
+            if not pool:
+                return "BASELINE/GREEDY", [greedy_fn]
+            by_label: dict[str, list[float]] = defaultdict(list)
+            for r in pool:
+                by_label[r["label"]].append(_final_window_mean(r["rewards"]))
+            label = max(
+                by_label, key=lambda lbl: float(interquartile_mean(np.array(by_label[lbl])))
+            )
+
+    policies = []
+    for r in matching_runs:
+        if r["label"] != label:
+            continue
+        pol = _load_checkpoint_policy(r["run_dir"], r["config"])
+        if pol is not None:
+            policies.append(pol)
+
+    if not policies:
+        raise ValueError(
+            f"No loadable checkpoints found for label '{label}' on preset '{preset}'. "
+            f"Available labels: {sorted({r['label'] for r in matching_runs})}"
+        )
+    return label, policies
+
+
+def plot_schelling_diagram(
+    preset: str,
+    out_path: Path,
+    *,
+    checkpoint_runs: list[dict[str, Any]] | None = None,
+    coop_label: str | None = None,
+    defect_label: str | None = None,
+    n_episodes: int = 30,
+    n_bootstrap: int = 2000,
+    seed: int = 0,
+) -> tuple[Path, dict[str, Any]]:
+    """Generate a Schelling diagram (R_c(l+1) vs. R_d(l)) verifying SSD properties."""
+    env_config = get_preset(preset)
+    n_agents = int(env_config["players"])
+    runs = checkpoint_runs or []
+
+    c_name, c_policies = _resolve_schelling_policies(preset, runs, coop_label, default_role="coop")
+    d_name, d_policies = _resolve_schelling_policies(
+        preset, runs, defect_label, default_role="defect"
+    )
+
+    eval_seeds = [1000 + i for i in range(n_episodes)]
+    n_pairs = max(len(c_policies), len(d_policies))
+    all_coop = []
+    all_defect = []
+    for idx in range(n_pairs):
+        c_pol = c_policies[idx % len(c_policies)]
+        d_pol = d_policies[idx % len(d_policies)]
+        res = compute_schelling_data(env_config, c_pol, d_pol, eval_seeds)
+        all_coop.append(res["coop_payoffs"])
+        all_defect.append(res["defect_payoffs"])
+
+    coop_mat = np.concatenate(all_coop, axis=0)  # (n_pairs * n_episodes, N)
+    defect_mat = np.concatenate(all_defect, axis=0)  # (n_pairs * n_episodes, N)
+
+    c_iqm, c_lo, c_hi = bootstrap_iqm_ci(coop_mat, n_bootstrap=n_bootstrap, seed=seed)
+    d_iqm, d_lo, d_hi = bootstrap_iqm_ci(defect_mat, n_bootstrap=n_bootstrap, seed=seed)
+
+    l_axis = np.arange(n_agents)
+
+    plt.style.use("seaborn-v0_8-whitegrid")
+    fig, ax = plt.subplots(figsize=(7.5, 4.8))
+    ax.plot(
+        l_axis,
+        c_iqm,
+        marker="o",
+        lw=2.2,
+        color="tab:blue",
+        label=f"Cooperator $R_c(l+1)$ ({c_name})",
+    )
+    ax.fill_between(l_axis, c_lo, c_hi, color="tab:blue", alpha=0.18)
+
+    ax.plot(
+        l_axis,
+        d_iqm,
+        marker="s",
+        lw=2.2,
+        ls="--",
+        color="crimson",
+        label=f"Defector $R_d(l)$ ({d_name})",
+    )
+    ax.fill_between(l_axis, d_lo, d_hi, color="crimson", alpha=0.18)
+
+    ax.set_title(
+        f"Schelling Diagram — {preset} (N={n_agents}, $\\alpha={env_config['food_regeneration_rate']}$)",
+        fontweight="bold",
+        fontsize=12,
+    )
+    ax.set_xlabel("Number of Cooperating Co-Players ($l$)", fontsize=11)
+    ax.set_ylabel("Per-Agent Episodic Return (IQM, 95% CI)", fontsize=11)
+    ax.set_xticks(l_axis)
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="best", frameon=True)
+
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+
+    summary = {
+        "preset": preset,
+        "coop_label": c_name,
+        "defect_label": d_name,
+        "R_c": c_iqm.tolist(),
+        "R_d": d_iqm.tolist(),
+        "mutual_coop_gt_defect": bool(c_iqm[-1] > d_iqm[0]),
+        "mutual_coop_gt_exploited": bool(c_iqm[-1] > c_iqm[0]),
+        "fear": bool(d_iqm[0] > c_iqm[0]),
+        "greed": bool(d_iqm[-1] > c_iqm[-1]),
+    }
+    return out_path, summary
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -622,6 +835,35 @@ def build_parser() -> argparse.ArgumentParser:
         default="fair",
         help="Preset used for in-episode r_t trajectory figure (default: fair)",
     )
+    ap.add_argument(
+        "--plot-schelling",
+        action="store_true",
+        help="Plot a Schelling diagram (R_c(l+1) vs. R_d(l)) using loaded checkpoints / greedy baseline",
+    )
+    ap.add_argument(
+        "--schelling-preset",
+        choices=list_presets(),
+        default="fair_4p",
+        help="Preset used for the Schelling diagram (default: fair_4p)",
+    )
+    ap.add_argument(
+        "--schelling-coop",
+        type=str,
+        default=None,
+        help="Cooperator algorithm label for Schelling diagram (default: auto-select best cooperative run)",
+    )
+    ap.add_argument(
+        "--schelling-defect",
+        type=str,
+        default=None,
+        help="Defector algorithm label for Schelling diagram (e.g. CLEANRL/MAPPO or BASELINE/GREEDY)",
+    )
+    ap.add_argument(
+        "--schelling-episodes",
+        type=int,
+        default=30,
+        help="Evaluation episodes per composition for Schelling diagram (default: 30)",
+    )
     return ap
 
 
@@ -652,8 +894,10 @@ def main(argv: list[str] | None = None) -> None:
             max_timesteps=args.max_timesteps,
         )
         print(f"Saved training curves figure to  : {curves_path}")
-    elif not args.plot_trajectories:
-        print("No valid run data found. Pass run directories or --plot-trajectories.")
+    elif not args.plot_trajectories and not args.plot_schelling:
+        print(
+            "No valid run data found. Pass run directories, --plot-trajectories, or --plot-schelling."
+        )
         sys.exit(1)
 
     if args.plot_trajectories:
@@ -664,6 +908,24 @@ def main(argv: list[str] | None = None) -> None:
             n_bootstrap=args.n_bootstrap,
         )
         print(f"Saved food trajectory figure to  : {traj_path}")
+
+    if args.plot_schelling:
+        sch_path, sch_info = plot_schelling_diagram(
+            args.schelling_preset,
+            out_dir / f"schelling_{args.schelling_preset}.png",
+            checkpoint_runs=runs,
+            coop_label=args.schelling_coop,
+            defect_label=args.schelling_defect,
+            n_episodes=args.schelling_episodes,
+            n_bootstrap=args.n_bootstrap,
+        )
+        print(f"Saved Schelling diagram to       : {sch_path}")
+        print(
+            f"  Coop={sch_info['coop_label']} vs Defect={sch_info['defect_label']} | "
+            f"R_c(N)>R_d(0)={sch_info['mutual_coop_gt_defect']} | "
+            f"R_c(N)>R_c(1)={sch_info['mutual_coop_gt_exploited']} | "
+            f"Fear={sch_info['fear']} | Greed={sch_info['greed']}"
+        )
 
 
 if __name__ == "__main__":

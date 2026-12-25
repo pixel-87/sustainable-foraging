@@ -453,3 +453,33 @@ def test_plot_food_trajectories_pools_all_checkpoints_per_label(tmp_path, monkey
     assert 6 in pooled_shapes
     assert isinstance(pooled_shapes[6], tuple) and pooled_shapes[6][0] == 6
     assert np.allclose(pooled_shapes[6][1], 501)
+
+
+def test_schelling_diagram_computation_and_plot(tmp_path):
+    compare = pytest.importorskip("scripts.compare_algorithms")
+
+    env_cfg = get_preset("fair_4p")
+    env_cfg["max_episode_steps"] = 25
+
+    noop = lambda env, _obs: [0] * len(env.players)  # noqa: E731
+    greedy = lambda env, _obs: [compare._greedy_action(env, i) for i in range(len(env.players))]  # noqa: E731
+
+    data = compare.compute_schelling_data(env_cfg, noop, greedy, seeds=[101, 202])
+    assert data["coop_payoffs"].shape == (2, 4)
+    assert data["defect_payoffs"].shape == (2, 4)
+    assert data["mean_welfare"].shape == (2, 5)
+
+    out_path, summary = compare.plot_schelling_diagram(
+        "fair_4p",
+        tmp_path / "schelling_fair_4p.png",
+        checkpoint_runs=[],
+        coop_label="BASELINE/GREEDY",
+        defect_label="BASELINE/GREEDY",
+        n_episodes=2,
+        n_bootstrap=50,
+    )
+    assert out_path.exists() and out_path.stat().st_size > 0
+    assert len(summary["R_c"]) == 4
+    assert len(summary["R_d"]) == 4
+    assert isinstance(summary["fear"], bool)
+    assert isinstance(summary["greed"], bool)
