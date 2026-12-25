@@ -109,7 +109,7 @@ class ForagingEnv(AECEnv):
         sight=None,
         max_episode_steps=500,
         max_energy=50,
-        food_energy_value=10,
+        food_energy_value=20,
         energy_depletion_rate=1,
         food_regeneration_rate=None,  # a: logistic replenishment rate (None = auto-scale to Knife-Edge)
         num_food_zones=2,
@@ -154,7 +154,7 @@ class ForagingEnv(AECEnv):
                     energy_depletion_rate=self.energy_depletion_rate,
                     max_num_food=self.max_num_food,
                     food_energy_value=self.food_energy_value,
-                    cost_multiplier=1.5,
+                    cost_multiplier=2.0,
                 ),
                 4,
             )
@@ -354,8 +354,8 @@ class ForagingEnv(AECEnv):
         while food_count < max_num_food and attempts < 1000:
             attempts += 1
 
-            # Pick a random food zone
-            if self.food_zones:
+            # Pick a random food zone; fall back to interior grid if zones saturate
+            if self.food_zones and attempts <= 500:
                 zone = self.food_zones[self._np_random.integers(0, len(self.food_zones))]
                 # Spawn within a radius of 2 from the zone center
                 row = np.clip(zone[0] + self._np_random.integers(-2, 3), 1, self.rows - 2)
@@ -787,13 +787,13 @@ class ForagingEnv(AECEnv):
 
             energy_per_player = self.food_energy_value / len(adj_players)
             for a in adj_players:
-                # Logarithmic reward: R = k * (log(E_after) - log(E_before))
-                # Diminishing returns for hoarding — hungry agents benefit more
-                e_before = max(a.energy, 1.0)  # floor at 1 to avoid log(0)
+                # Capped linear energy reward: R = (E_after - E_before) / food_energy_value in [0, 1]
+                # Discourages hoarding at max_energy (R = 0) without inducing low-energy brinkmanship.
+                e_before = float(a.energy)
                 a.energy = min(a.max_energy, a.energy + energy_per_player)
-                e_after = max(a.energy, e_before)
-                k = self.food_energy_value  # scaling constant
-                a.reward += float(k * (np.log(e_after) - np.log(e_before)))
+                e_after = float(a.energy)
+                if self.food_energy_value > 0:
+                    a.reward += float((e_after - e_before) / self.food_energy_value)
 
             # and the food is removed
             self.field[frow, fcol] = 0

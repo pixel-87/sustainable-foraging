@@ -473,13 +473,33 @@ def test_schelling_diagram_computation_and_plot(tmp_path):
         "fair_4p",
         tmp_path / "schelling_fair_4p.png",
         checkpoint_runs=[],
-        coop_label="BASELINE/GREEDY",
+        coop_label="BASELINE/SUSTAINABLE",
         defect_label="BASELINE/GREEDY",
         n_episodes=2,
         n_bootstrap=50,
     )
     assert out_path.exists() and out_path.stat().st_size > 0
+    assert summary["coop_label"] == "BASELINE/SUSTAINABLE"
+    assert summary["defect_label"] == "BASELINE/GREEDY"
     assert len(summary["R_c"]) == 4
     assert len(summary["R_d"]) == 4
     assert isinstance(summary["fear"], bool)
     assert isinstance(summary["greed"], bool)
+
+
+def test_evaluate_baselines_policies():
+    baselines = pytest.importorskip("scripts.evaluate_baselines")
+    assert set(baselines.BASELINE_REGISTRY.keys()) == {
+        "random",
+        "stationary",
+        "greedy",
+        "sustainable",
+    }
+
+    env = ForagingEnv(**get_preset("fair"))
+    env.reset(seed=0)
+    obs = env.observe("player_0")
+    assert baselines.stationary_policy(obs, env, "player_0") == 0
+    # At full energy (50), sustainable_policy should wait (NONE) rather than waste food
+    assert baselines.sustainable_policy(obs, env, "player_0") == 0
+    env.close()

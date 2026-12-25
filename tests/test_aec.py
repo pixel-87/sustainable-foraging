@@ -240,15 +240,12 @@ def test_reward_cooperative_loading(simple2p1f):
         if i == 1:  # After both actions processed
             rewards_collected = [env.players[0].reward, env.players[1].reward]
 
-    # Logarithmic reward: R = k * (log(E_after) - log(E_before))
+    # Capped linear reward: R = (E_after - E_before) / food_energy_value
     # Energy before load: 50 - 1 (depletion) = 49
-    # energy_per_player = 10 / 2 = 5, E_after = min(50, 49+5) = 50
-    # R = 10 * (ln(50) - ln(49)) ≈ 0.2020
-    import numpy as _np
-
-    expected = 10 * (_np.log(50) - _np.log(49))
-    assert abs(rewards_collected[0] - expected) < 0.01
-    assert abs(rewards_collected[1] - expected) < 0.01
+    # energy_per_player = 10 / 2 = 5, E_after = min(50, 49+5) = 50 -> gained 1 / 10 = 0.1
+    expected = (50.0 - 49.0) / 10.0
+    assert rewards_collected[0] == pytest.approx(expected, rel=1e-6)
+    assert rewards_collected[1] == pytest.approx(expected, rel=1e-6)
 
 
 def test_reward_single_player_loading(simple2p1f):
@@ -273,10 +270,9 @@ def test_reward_single_player_loading(simple2p1f):
         if i == 1:
             rewards_collected = [env.players[0].reward, env.players[1].reward]
 
-    # Player 1 should get full reward, player 0 gets nothing
-    # Reward = 10 * (1/50) = 0.2
+    # Player 1 absorbs 1 energy (49 -> 50) out of food_energy_value=10 -> reward = 0.1
     assert rewards_collected[0] == 0
-    assert abs(rewards_collected[1] - 0.2) < 0.01
+    assert rewards_collected[1] == pytest.approx(0.1, rel=1e-6)
 
 
 def test_seeding_reproducibility():
@@ -526,15 +522,12 @@ def test_loading_logic_normalization(simple2p1f):
         _obs, _reward, _term, _trunc, _info = env.last()
         env.step(Action.LOAD.value)
 
-    # Logarithmic reward: R = k * (log(E_after) - log(E_before))
-    # Both start at energy=50, lose 1 from depletion → E_before=49
-    # energy_per_player = 10/2 = 5, E_after = min(50, 49+5) = 50
-    # R = 10 * (ln(50) - ln(49)) ≈ 0.2020
-    import numpy as _np
-
-    expected = 10 * (_np.log(50) - _np.log(49))
-    assert abs(env.players[0].reward - expected) < 0.01
-    assert abs(env.players[1].reward - expected) < 0.01
+    # Capped linear reward: R = (E_after - E_before) / food_energy_value
+    # Both start at energy=50, lose 1 from depletion -> E_before=49
+    # energy_per_player = 10/2 = 5, E_after = min(50, 49+5) = 50 -> R = 1/10 = 0.1
+    expected = (50.0 - 49.0) / 10.0
+    assert env.players[0].reward == pytest.approx(expected, rel=1e-6)
+    assert env.players[1].reward == pytest.approx(expected, rel=1e-6)
     assert env.field[2, 2] == 0  # Food removed
 
 
@@ -696,7 +689,7 @@ def test_svo_wrapper_api_and_reward_angles():
     api_test(api_env, num_cycles=50, verbose_progress=False)
 
     # Raw reward when player_0 alone loads from energy 50 -> 49 -> 50 with food_energy_value=10
-    raw_r0 = 10.0 * (math.log(50.0) - math.log(49.0))
+    raw_r0 = (50.0 - 49.0) / 10.0
 
     for angle_deg in (0.0, 45.0, 90.0, -45.0):
         base = ForagingEnv(
@@ -729,27 +722,67 @@ def test_svo_wrapper_api_and_reward_angles():
         SocialValueOrientationWrapper(ForagingEnv(players=2), svo_angle_deg=float("nan"))
 
 
+def test_linear_reward_no_brinkmanship_singularity():
+    """Eating a full apple yields identical +1.0 at E=5 and E=25 (no low-energy reward spike)."""
+    rewards = []
+    for start_energy in (6, 26):
+        env = ForagingEnv(
+            players=2,
+            max_energy=50,
+            food_energy_value=20,
+            energy_depletion_rate=1,
+            field_size=(8, 8),
+            max_num_food=2,
+            max_episode_steps=20,
+        )
+        env.reset(seed=0)
+        env.field[:] = 0
+        env.field[4, 4] = 1
+        env._food_level = 1.0
+        env.players[0].position = (4, 3)
+        env.players[0].energy = start_energy
+        env.players[1].position = (0, 0)
+        env._gen_valid_moves()
+
+        env.step(Action.LOAD.value)
+        env.step(Action.NONE.value)
+        rewards.append(env.players[0].reward)
+        env.close()
+
+    assert rewards[0] == pytest.approx(1.0, rel=1e-6)
+    assert rewards[1] == pytest.approx(1.0, rel=1e-6)
+
+
 def test_fair_4p_preset_and_food_level_info():
-    """fair_4p scales knife-edge fair preset to 4 agents and exposes continuous food_level."""
+    """fair_4p scales sustainable_v2 fair preset (K=2N, E=20, max_E=50, c=2.0) and exposes food_level."""
     from sustainable_foraging.foraging.sustainable_benchmark import get_preset
+
+    fair_cfg = get_preset("fair")
+    assert fair_cfg["players"] == 2
+    assert fair_cfg["max_num_food"] == 4
+    assert fair_cfg["food_energy_value"] == 20
+    assert fair_cfg["max_energy"] == 50
+    assert fair_cfg["food_regeneration_rate"] == pytest.approx(1.2)
 
     cfg = get_preset("fair_4p")
     assert cfg["players"] == 4
-    assert cfg["max_num_food"] == 4
-    assert cfg["food_regeneration_rate"] == pytest.approx(1.6)
+    assert cfg["max_num_food"] == 8
+    assert cfg["food_energy_value"] == 20
+    assert cfg["max_energy"] == 50
+    assert cfg["food_regeneration_rate"] == pytest.approx(1.2)
 
     env = ForagingEnv(**cfg)
     api_test(env, num_cycles=20, verbose_progress=False)
 
     for seed in range(20):
         env.reset(seed=seed)
-        assert int(np.count_nonzero(env.field)) == 4
+        assert int(np.count_nonzero(env.field)) == 8
 
     env.reset(seed=0)
     for _ in range(4):
         env.step(Action.NONE.value)
     assert "food_level" in env.infos["player_0"]
-    assert env.infos["player_0"]["food_level"] == pytest.approx(4.0)
+    assert env.infos["player_0"]["food_level"] == pytest.approx(8.0)
     env.close()
 
 

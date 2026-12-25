@@ -17,11 +17,6 @@ from sustainable_foraging.foraging.sustainable_benchmark import get_preset
 
 from .log_utils import ForagingMetricsWrapper
 
-class _SafeSB3VecEnvWrapper(SB3VecEnvWrapper):
-    def seed(self, seed=None):
-        if hasattr(self.venv, "seed"):
-            return self.venv.seed(seed)
-        return [seed] * self.num_envs
 
 def custom_concat_vec_envs_v1(vec_env, num_vec_envs, num_cpus=0, base_class="gymnasium"):
     """Fix for supersuit's MakeCPUAsyncConstructor bug missing obs_space and act_space args."""
@@ -44,7 +39,13 @@ def custom_concat_vec_envs_v1(vec_env, num_vec_envs, num_cpus=0, base_class="gym
     elif base_class == "stable_baselines3":
         from supersuit.vector.sb3_vector_wrapper import SB3VecEnvWrapper
 
-        return SB3VecEnvWrapper(vec_env)
+        class _SafeSB3VecEnvWrapper(SB3VecEnvWrapper):
+            def seed(self, seed=None):
+                if hasattr(self.venv, "seed"):
+                    return self.venv.seed(seed)
+                return [seed] * self.num_envs
+
+        return _SafeSB3VecEnvWrapper(vec_env)
     else:
         raise ValueError("base_class unsupported")
 

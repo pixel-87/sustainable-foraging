@@ -23,7 +23,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-BENCHMARK_NAME = "sustainable_v1"
+BENCHMARK_NAME = "sustainable_v2"
 
 # Fixed benchmark protocol for reproducible algorithm comparisons.
 BENCHMARK_TRAINING_DEFAULTS: dict[str, Any] = {
@@ -45,7 +45,7 @@ def compute_critical_alpha(
     energy_depletion_rate: int | float,
     max_num_food: int,
     food_energy_value: int | float,
-    cost_multiplier: float = 1.5,
+    cost_multiplier: float = 2.0,
 ) -> float:
     """Compute the critical replenishment rate a for the SFP logistic model.
 
@@ -67,7 +67,8 @@ def compute_critical_alpha(
         Average per-step energy cost as a multiple of d.
         1.0 = agent never moves (base cost only).
         2.0 = agent moves every step (base + movement).
-        Default 1.5 is a realistic middle ground.
+        Default 2.0 provides spatial travel headroom for sustainable policies
+        while still guaranteeing ecological collapse under greedy foraging.
 
     Returns
     -------
@@ -91,22 +92,22 @@ def compute_critical_alpha(
 
 
 # ---------------------------------------------------------------------------
-# Presets - alpha is set to the critical threshold so that only near-perfect
-# agents can sustain the environment.  Difficulty comes from the cost
-# multiplier assumption:
-#   easy  → c=1.0  (generous: assumes minimal movement cost)
-#   fair  → c=1.5  (realistic: moderate movement)
-#   hard  → c=2.0  (strict: assumes agents move every step)
+# Presets (sustainable_v2) - K = 2N, E = 20, max_energy = 50, move_cost = 1.
+# alpha is calibrated via compute_critical_alpha with cost_multiplier c:
+#   easy    -> c=2.2, K=6, E=20, max_energy=60 (generous margin)
+#   fair    -> c=2.0, K=4, E=20, max_energy=50 (alpha=1.20; N=2 spatial travel headroom)
+#   fair_4p -> c=2.0, K=8, E=20, max_energy=50 (alpha=1.20; N=4 scaling tier)
+#   hard    -> c=1.5, K=4, E=16, max_energy=50 (tighter margin)
 # ---------------------------------------------------------------------------
 
 _EASY_PARAMS: dict[str, Any] = {
     "players": 2,
-    "max_energy": 120,
-    "food_energy_value": 12,
+    "max_energy": 60,
+    "food_energy_value": 20,
     "energy_depletion_rate": 1,
     "num_food_zones": 3,
     "field_size": (8, 8),
-    "max_num_food": 3,
+    "max_num_food": 6,
     "sight": 8,
     "max_episode_steps": 500,
     "grid_observation": False,
@@ -114,12 +115,12 @@ _EASY_PARAMS: dict[str, Any] = {
 
 _FAIR_PARAMS: dict[str, Any] = {
     "players": 2,
-    "max_energy": 100,
-    "food_energy_value": 10,
+    "max_energy": 50,
+    "food_energy_value": 20,
     "energy_depletion_rate": 1,
     "num_food_zones": 2,
     "field_size": (8, 8),
-    "max_num_food": 2,
+    "max_num_food": 4,
     "sight": 8,
     "max_episode_steps": 500,
     "grid_observation": False,
@@ -127,12 +128,12 @@ _FAIR_PARAMS: dict[str, Any] = {
 
 _FAIR_4P_PARAMS: dict[str, Any] = {
     "players": 4,
-    "max_energy": 100,
-    "food_energy_value": 10,
+    "max_energy": 50,
+    "food_energy_value": 20,
     "energy_depletion_rate": 1,
     "num_food_zones": 4,
     "field_size": (10, 10),
-    "max_num_food": 4,
+    "max_num_food": 8,
     "sight": 10,
     "max_episode_steps": 500,
     "grid_observation": False,
@@ -140,12 +141,12 @@ _FAIR_4P_PARAMS: dict[str, Any] = {
 
 _HARD_PARAMS: dict[str, Any] = {
     "players": 2,
-    "max_energy": 80,
-    "food_energy_value": 8,
-    "energy_depletion_rate": 2,
+    "max_energy": 50,
+    "food_energy_value": 16,
+    "energy_depletion_rate": 1,
     "num_food_zones": 1,
     "field_size": (8, 8),
-    "max_num_food": 2,
+    "max_num_food": 4,
     "sight": 8,
     "max_episode_steps": 500,
     "grid_observation": False,
@@ -153,10 +154,10 @@ _HARD_PARAMS: dict[str, Any] = {
 
 # Compute alpha_critical for each preset
 for _params, _c in [
-    (_EASY_PARAMS, 1.0),
-    (_FAIR_PARAMS, 1.5),
-    (_FAIR_4P_PARAMS, 1.5),
-    (_HARD_PARAMS, 2.0),
+    (_EASY_PARAMS, 2.2),
+    (_FAIR_PARAMS, 2.0),
+    (_FAIR_4P_PARAMS, 2.0),
+    (_HARD_PARAMS, 1.5),
 ]:
     _params["food_regeneration_rate"] = round(
         compute_critical_alpha(

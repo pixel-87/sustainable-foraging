@@ -4,8 +4,8 @@ This project uses a fixed benchmark protocol for fair algorithm comparisons.
 
 ## Benchmark Identity
 
-- Name: `sustainable_v1`
-- Presets: `easy`, `fair`, `hard`
+- Name: `sustainable_v2`
+- Presets: `easy`, `fair`, `fair_4p`, `hard`
 - Source of truth: `sustainable_foraging/foraging/sustainable_benchmark.py`
 
 ## Critical Alpha Threshold
@@ -19,20 +19,20 @@ Each preset's replenishment rate (α) is computed from the **SFP logistic growth
 | Symbol | Meaning |
 |--------|---------|
 | N | Number of agents |
-| d | `energy_depletion_rate` |
+| d | `energy_depletion_rate` (base drain; moving incurs +d) |
 | c | Cost multiplier (1=still, 2=always moving) |
-| K | `max_num_food` (carrying capacity) |
+| K | `max_num_food` (carrying capacity, 2N for `fair`/`fair_4p`) |
 
-At `α = α_critical`, the environment can only sustain agents that act near-optimally.
-Difficulty is controlled by the cost multiplier `c` assumption.
+Foraging reward uses **capped linear absorbed energy gain** `R = (E_after - E_before) / E ∈ [0, 1]`, giving zero reward when full (`E = E_max`) without inducing low-energy brinkmanship.
 
 ## Fixed Environment Presets
 
-| Preset | α | c | N | d | K | E | Steps |
-|--------|------|-----|---|---|---|----|----|
-| `easy` | 1.2222 | 1.0 | 2 | 1 | 3 | 12 | 500 |
-| `fair` | 1.6000 | 1.5 | 2 | 1 | 2 | 10 | 500 |
-| `hard` | 3.0000 | 2.0 | 2 | 2 | 2 | 8 | 500 |
+| Preset | α | c | N | d | K | E | E_max | Steps |
+|--------|--------|-----|---|---|---|----|-------|-------|
+| `easy` | 1.1467 | 2.2 | 2 | 1 | 6 | 20 | 60 | 500 |
+| `fair` | 1.2000 | 2.0 | 2 | 1 | 4 | 20 | 50 | 500 |
+| `fair_4p` | 1.2000 | 2.0 | 4 | 1 | 8 | 20 | 50 | 500 |
+| `hard` | 1.1875 | 1.5 | 2 | 1 | 4 | 16 | 50 | 500 |
 
 ## Fixed Training Defaults
 

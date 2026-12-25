@@ -370,6 +370,43 @@ def _greedy_action(env: AECForagingEnv, agent_idx: int) -> int:
     return Action.NONE.value
 
 
+def _sustainable_action(env: AECForagingEnv, agent_idx: int) -> int:
+    """Restrained MSY heuristic: forage only when hungry and stock > K/2 (with emergency override)."""
+    player = env.players[agent_idx]
+    if player.position is None or player.energy is None:
+        return Action.NONE.value
+    food_count = int(np.count_nonzero(env.field))
+    if food_count == 0:
+        return Action.NONE.value
+    need_food = player.energy <= (env.max_energy - env.food_energy_value + 2)
+    stock_ok = (food_count > env.max_num_food / 2.0) or (player.energy <= 14)
+    if not (need_food and stock_ok):
+        return Action.NONE.value
+    return _greedy_action(env, agent_idx)
+
+
+def _heuristic_policy_for_label(
+    label: str,
+) -> tuple[str, Callable[[AECForagingEnv, list[np.ndarray]], list[int]]] | None:
+    """Return canonical (label, policy_fn) for built-in heuristic baseline names."""
+    norm = label.strip().upper()
+    if norm in ("GREEDY", "BASELINE/GREEDY"):
+        return "BASELINE/GREEDY", lambda env, _obs: [
+            _greedy_action(env, i) for i in range(len(env.players))
+        ]
+    if norm in ("SUSTAINABLE", "BASELINE/SUSTAINABLE"):
+        return "BASELINE/SUSTAINABLE", lambda env, _obs: [
+            _sustainable_action(env, i) for i in range(len(env.players))
+        ]
+    if norm in ("STATIONARY", "BASELINE/STATIONARY"):
+        return "BASELINE/STATIONARY", lambda env, _obs: [Action.NONE.value] * len(env.players)
+    if norm in ("RANDOM", "BASELINE/RANDOM"):
+        return "BASELINE/RANDOM", lambda env, _obs: [
+            int(env._np_random.integers(0, 6)) for _ in range(len(env.players))
+        ]
+    return None
+
+
 def _load_checkpoint_policy(
     run_dir: Path, config: dict[str, Any]
 ) -> Callable[[AECForagingEnv, list[np.ndarray]], list[int]] | None:
@@ -516,13 +553,20 @@ def plot_food_trajectories(
 
     series: list[tuple[str, np.ndarray, str]] = []
 
-    # Always include greedy baseline (canonical collapse trajectory)
+    # Always include greedy (collapse) and sustainable (restrained MSY) baselines
     greedy_traj = rollout_food_trajectory(
         env_config,
         lambda env, _obs: [_greedy_action(env, i) for i in range(len(env.players))],
         seeds,
     )
     series.append(("BASELINE/GREEDY", greedy_traj, "--"))
+
+    sustainable_traj = rollout_food_trajectory(
+        env_config,
+        lambda env, _obs: [_sustainable_action(env, i) for i in range(len(env.players))],
+        seeds,
+    )
+    series.append(("BASELINE/SUSTAINABLE", sustainable_traj, "-."))
 
     # Pool rollouts across all trained checkpoints per algorithm label (trained_seeds x eval_seeds)
     pooled_by_label: dict[str, list[np.ndarray]] = defaultdict(list)
@@ -542,7 +586,12 @@ def plot_food_trajectories(
     fig, ax = plt.subplots(figsize=(9.5, 4.8))
 
     for idx, (label, traj, ls) in enumerate(series):
-        color = "crimson" if label == "BASELINE/GREEDY" else palette[idx % len(palette)]
+        if label == "BASELINE/GREEDY":
+            color = "crimson"
+        elif label == "BASELINE/SUSTAINABLE":
+            color = "seagreen"
+        else:
+            color = palette[idx % len(palette)]
         iqm, lo, hi = bootstrap_iqm_ci(traj, n_bootstrap=n_bootstrap, seed=seed)
         ax.plot(t_axis, iqm, label=label, color=color, ls=ls, lw=2.0)
         ax.fill_between(t_axis, lo, hi, color=color, alpha=0.16)
@@ -654,25 +703,23 @@ def _resolve_schelling_policies(
     default_role: str,
 ) -> tuple[str, list[Callable[[AECForagingEnv, list[np.ndarray]], list[int]]]]:
     """Resolve a policy label to one or more rollout callables (pooling trained seeds)."""
-
-    def greedy_fn(env: AECForagingEnv, _obs: list[np.ndarray]) -> list[int]:
-        return [_greedy_action(env, i) for i in range(len(env.players))]
-
-    if label is not None and label.upper() in ("GREEDY", "BASELINE/GREEDY"):
-        return "BASELINE/GREEDY", [greedy_fn]
+    if label is not None:
+        heuristic = _heuristic_policy_for_label(label)
+        if heuristic is not None:
+            return heuristic[0], [heuristic[1]]
 
     matching_runs = [r for r in checkpoint_runs if r["preset"] == preset]
     if label is None:
         if default_role == "defect":
-            # Prefer vanilla MAPPO if available, else fall back to Greedy
             for candidate in ("CLEANRL/MAPPO", "SB3/PPO", "CLEANRL/DQN"):
                 if any(r["label"] == candidate for r in matching_runs):
                     label = candidate
                     break
             if label is None:
-                return "BASELINE/GREEDY", [greedy_fn]
+                h = _heuristic_policy_for_label("BASELINE/GREEDY")
+                assert h is not None
+                return h[0], [h[1]]
         else:
-            # Prefer highest-IQM cooperative checkpoint (SVO / VDN / PAA)
             preferred = [
                 r
                 for r in matching_runs
@@ -680,7 +727,9 @@ def _resolve_schelling_policies(
             ]
             pool = preferred or matching_runs
             if not pool:
-                return "BASELINE/GREEDY", [greedy_fn]
+                h = _heuristic_policy_for_label("BASELINE/SUSTAINABLE")
+                assert h is not None
+                return h[0], [h[1]]
             by_label: dict[str, list[float]] = defaultdict(list)
             for r in pool:
                 by_label[r["label"]].append(_final_window_mean(r["rewards"]))
