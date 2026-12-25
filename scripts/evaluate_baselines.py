@@ -6,7 +6,14 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from tqdm import tqdm
+
+try:
+    from tqdm import tqdm
+except ImportError:
+
+    def tqdm(iterable, **_kwargs):
+        return iterable
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
